@@ -25,6 +25,7 @@ export class NewsService implements OnModuleInit {
   private readonly logger = new Logger(NewsService.name);
   private readonly apiKey: string;
   private readonly baseUrl: string;
+  private readonly lastLiveFetch = new Map<string, number>();
 
   constructor(
     @InjectModel(NewsArticle.name)
@@ -186,64 +187,87 @@ export class NewsService implements OnModuleInit {
     };
   }
 
-  // ─── Twelve Data Integration (Callout Data News Provider) ───────────
-  // Queries Twelve Data /news endpoint. When purchased, ingests real-time articles.
-  // If not yet purchased (403/404), gracefully catches and skips.
+  // ─── Twelve Data Integration (Press Releases Provider) ──────────────
+  // Queries Twelve Data /press_releases endpoint (single symbol per request) and ingests live corporate news.
+  private stripHtml(html: string): string {
+    return html
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+
   private async tryFetchLiveTwelveDataNews(symbol?: string) {
     if (!this.apiKey) return;
 
+    const cacheKey = symbol || 'GENERAL';
+    const lastAt = this.lastLiveFetch.get(cacheKey) || 0;
+    if (Date.now() - lastAt < 10 * 60 * 1000) return; // 10-min throttle per key
+    this.lastLiveFetch.set(cacheKey, Date.now());
+
+    const symbols = symbol ? [symbol] : ['NVDA', 'AAPL', 'MSFT', 'TSLA'];
+
     try {
-      const url = new URL(`${this.baseUrl}/news`);
-      url.searchParams.set('apikey', this.apiKey);
-      if (symbol) url.searchParams.set('symbol', symbol);
-      url.searchParams.set('outputsize', '10');
+      await Promise.allSettled(
+        symbols.map(async (sym) => {
+          const url = new URL(`${this.baseUrl}/press_releases`);
+          url.searchParams.set('apikey', this.apiKey);
+          url.searchParams.set('symbol', sym);
+          url.searchParams.set('outputsize', '5');
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          try {
+            const res = await fetch(url.toString(), { signal: controller.signal });
+            if (!res.ok) return;
+            const json = await res.json();
+            const items = Array.isArray(json?.press_releases) ? json.press_releases : [];
+            for (const item of items) {
+              const title = item?.title?.trim();
+              if (!title) continue;
+              const slugBase = title
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/(^-|-$)/g, '')
+                .slice(0, 70);
+              const slug = `${slugBase}-${item.id || sym}`.toLowerCase();
 
-      const res = await fetch(url.toString(), { signal: controller.signal });
-      clearTimeout(timeoutId);
+              const cleanBody = item.body ? this.stripHtml(item.body) : title;
+              const prnMatch = typeof item.body === 'string'
+                ? item.body.match(/id="PRNURL"[^>]*href="([^"]+)"/i)
+                : null;
 
-      if (!res.ok) {
-        // Expected when user is on free tier without Twelve Data News add-on
-        this.logger.debug(
-          `Twelve Data news API returned ${res.status}: News add-on not yet active for this key. Serving built-in publication feed.`,
-        );
-        return;
-      }
-
-      const json = await res.json();
-      if (json && Array.isArray(json.data) && json.data.length > 0) {
-        for (const item of json.data) {
-          const slug = (item.title || '')
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .slice(0, 80);
-
-          if (!slug) continue;
-
-          await this.newsModel.updateOne(
-            { slug },
-            {
-              $setOnInsert: {
-                title: item.title,
-                slug,
-                summary: item.description || item.title,
-                content: item.description || item.title,
-                source: item.source || 'Twelve Data Financial Feed',
-                category: 'stocks',
-                url: item.url || '',
-                imageUrl:
-                  'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=800',
-                relatedSymbols: symbol ? [symbol] : ['SPY'],
-                publishedAt: item.published_at ? new Date(item.published_at) : new Date(),
-                isDeskPublication: false,
-              },
-            },
-            { upsert: true },
-          );
-        }
-      }
+              await this.newsModel.updateOne(
+                { slug },
+                {
+                  $setOnInsert: {
+                    title,
+                    slug,
+                    summary: cleanBody.slice(0, 300),
+                    content: cleanBody.slice(0, 4000),
+                    source: item.source || 'Twelve Data Press Releases',
+                    category: 'stocks',
+                    url: prnMatch?.[1] || item.url || '',
+                    imageUrl:
+                      'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=800',
+                    relatedSymbols: [sym],
+                    publishedAt: item.datetime ? new Date(item.datetime) : new Date(),
+                    isDeskPublication: false,
+                  },
+                },
+                { upsert: true },
+              );
+            }
+          } finally {
+            clearTimeout(timeoutId);
+          }
+        }),
+      );
     } catch {
       // Graceful fallback — no interruption to user experience
     }

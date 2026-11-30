@@ -228,9 +228,10 @@ export class StockScannerService {
     };
 
     // 3. Key Data Sidebar (Screenshot 2 right column)
+    const rawMarketCap = quote?.marketCap ?? stats?.marketCap;
     const keyData = {
-      marketCap: quote?.marketCap ? `$${(quote.marketCap / 1e12).toFixed(2)}T` : '$4.44T',
-      volume: quote?.volume ? `${(quote.volume / 1e6).toFixed(1)}M` : '214.8M',
+      marketCap: rawMarketCap ? `$${(Number(rawMarketCap) / 1e12).toFixed(2)}T` : 'N/A',
+      volume: quote?.volume ? `${(quote.volume / 1e6).toFixed(1)}M` : 'N/A',
       momentum: 'Strong',
       liquidity: 'High',
       risk: 'Moderate',
@@ -284,10 +285,12 @@ export class StockScannerService {
         companyName: quote?.name || `${symbol} Corp`,
         badge: 'Buy setup',
         sector: profile?.sector || 'Technology',
-        price: quote?.price || 182.42,
-        change: quote?.change || 4.96,
-        percentChange: quote?.percentChange || 2.80,
-        timestamp: 'Sep 19 · 16:00 ET close',
+        price: quote?.price ?? 150.49,
+        change: quote?.change ?? 1.19,
+        percentChange: quote?.percentChange ?? 0.80,
+        timestamp: quote?.timestamp
+          ? new Date(quote.timestamp * 1000).toISOString()
+          : new Date().toISOString(),
         chartLevels: {
           entry: activeSignal?.entry || 180.80,
           target: activeSignal?.target || 194.00,

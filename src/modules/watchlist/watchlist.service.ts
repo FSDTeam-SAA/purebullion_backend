@@ -16,23 +16,23 @@ import {
   createPaginationInfo,
 } from '../../common/utils/pagination.util';
 
-// Curated universe for modal search and suggested scanner matches
+// Curated universe for modal search and suggested scanner matches (fallback snapshot 2026-11-27)
 const COVERED_UNIVERSE = [
-  { symbol: 'NVDA', name: 'NVIDIA Corp', sector: 'Technology', price: 182.42, change: '+2.80%', pct: 2.80, volume: '214.8 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'AAPL', name: 'Apple Inc.', sector: 'Technology', price: 150.25, change: '+1.45%', pct: 1.45, volume: '89.5 M', marketCondition: 'Risk Off', badge: 'Hold' },
-  { symbol: 'AMZN', name: 'Amazon.com Inc.', sector: 'Consumer Cyclical', price: 120.75, change: '+0.50%', pct: 0.50, volume: '107.2 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'TSLA', name: 'Tesla Inc.', sector: 'Consumer Cyclical', price: 225.05, change: '+3.20%', pct: 3.20, volume: '50.3 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'GOOGL', name: 'Alphabet Inc.', sector: 'Communication Services', price: 2768.75, change: '-1.10%', pct: -1.10, volume: '1.5 M', marketCondition: 'Risk Off', badge: 'Sell' },
-  { symbol: 'AMD', name: 'Advanced Micro Devices', sector: 'Technology', price: 103.15, change: '+3.50%', pct: 3.50, volume: '29.1 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'DIS', name: 'The Walt Disney Company', sector: 'Communication Services', price: 121.40, change: '-0.75%', pct: -0.75, volume: '16.8 M', marketCondition: 'Risk Off', badge: 'Sell' },
-  { symbol: 'MSFT', name: 'Microsoft Corp', sector: 'Technology', price: 518.36, change: '+1.19%', pct: 1.19, volume: '22.4 M', marketCondition: 'Risk On', badge: 'Open Signal' },
-  { symbol: 'AVGO', name: 'Broadcom Inc', sector: 'Technology', price: 388.10, change: '+1.97%', pct: 1.97, volume: '42.3 M', marketCondition: 'Risk On', badge: 'Open Signal' },
-  { symbol: 'UNH', name: 'UnitedHealth Grp', sector: 'Healthcare', price: 588.40, change: '+1.27%', pct: 1.27, volume: '31.2 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'CAT', name: 'Caterpillar Inc', sector: 'Industrials', price: 375.00, change: '+1.16%', pct: 1.16, volume: '14.5 M', marketCondition: 'Risk On', badge: 'Hold' },
-  { symbol: 'LLY', name: 'Eli Lilly & Co', sector: 'Healthcare', price: 874.00, change: '-0.71%', pct: -0.71, volume: '18.9 M', marketCondition: 'Risk Off', badge: 'Watch' },
-  { symbol: 'JPM', name: 'JPMorgan Chase', sector: 'Financial Services', price: 218.40, change: '+1.18%', pct: 1.18, volume: '38.2 M', marketCondition: 'Risk On', badge: 'Open Signal' },
-  { symbol: 'META', name: 'Meta Platforms Inc', sector: 'Communication Services', price: 584.20, change: '+2.14%', pct: 2.14, volume: '15.2 M', marketCondition: 'Risk On', badge: 'Watch' },
-  { symbol: 'PLTR', name: 'Palantir Technologies', sector: 'Technology', price: 44.15, change: '+4.99%', pct: 4.99, volume: '54.1 M', marketCondition: 'Risk On', badge: 'Buy setup' },
+  { symbol: 'NVDA', name: 'NVIDIA Corporation', sector: 'Technology', price: 150.49, change: '+0.80%', pct: 0.80, volume: '185.8 M', marketCondition: 'Risk On', badge: 'Buy setup' },
+  { symbol: 'AAPL', name: 'Apple Inc.', sector: 'Technology', price: 358.54, change: '+0.83%', pct: 0.83, volume: '22.7 M', marketCondition: 'Risk On', badge: 'Hold' },
+  { symbol: 'AMZN', name: 'Amazon.com Inc.', sector: 'Consumer Cyclical', price: 254.12, change: '+3.96%', pct: 3.96, volume: '27.3 M', marketCondition: 'Risk On', badge: 'Buy setup' },
+  { symbol: 'TSLA', name: 'Tesla, Inc.', sector: 'Consumer Cyclical', price: 400.00, change: '+5.22%', pct: 5.22, volume: '26.6 M', marketCondition: 'Risk On', badge: 'Buy setup' },
+  { symbol: 'GOOGL', name: 'Alphabet Inc.', sector: 'Communication Services', price: 274.96, change: '+0.68%', pct: 0.68, volume: '22.6 M', marketCondition: 'Risk On', badge: 'Watch' },
+  { symbol: 'AMD', name: 'Advanced Micro Devices Inc.', sector: 'Technology', price: 424.54, change: '+4.56%', pct: 4.56, volume: '22.3 M', marketCondition: 'Risk On', badge: 'Buy setup' },
+  { symbol: 'DIS', name: 'The Walt Disney Company', sector: 'Communication Services', price: 127.24, change: '+1.31%', pct: 1.31, volume: '6.9 M', marketCondition: 'Risk On', badge: 'Hold' },
+  { symbol: 'MSFT', name: 'Microsoft Corporation', sector: 'Technology', price: 492.85, change: '+0.60%', pct: 0.60, volume: '12.5 M', marketCondition: 'Risk On', badge: 'Open Signal' },
+  { symbol: 'AVGO', name: 'Broadcom Inc.', sector: 'Technology', price: 312.34, change: '+3.82%', pct: 3.82, volume: '17.1 M', marketCondition: 'Risk On', badge: 'Open Signal' },
+  { symbol: 'UNH', name: 'UnitedHealth Group Inc.', sector: 'Healthcare', price: 351.41, change: '+1.51%', pct: 1.51, volume: '3.1 M', marketCondition: 'Risk On', badge: 'Buy setup' },
+  { symbol: 'CAT', name: 'Caterpillar Inc.', sector: 'Industrials', price: 561.74, change: '+3.32%', pct: 3.32, volume: '2.0 M', marketCondition: 'Risk On', badge: 'Hold' },
+  { symbol: 'LLY', name: 'Eli Lilly and Company', sector: 'Healthcare', price: 1392.38, change: '+0.01%', pct: 0.01, volume: '1.8 M', marketCondition: 'Risk Off', badge: 'Watch' },
+  { symbol: 'JPM', name: 'JPMorgan Chase & Co.', sector: 'Financial Services', price: 322.96, change: '+1.96%', pct: 1.96, volume: '3.5 M', marketCondition: 'Risk On', badge: 'Open Signal' },
+  { symbol: 'META', name: 'Meta Platforms Inc.', sector: 'Communication Services', price: 628.96, change: '+3.13%', pct: 3.13, volume: '11.1 M', marketCondition: 'Risk On', badge: 'Watch' },
+  { symbol: 'PLTR', name: 'Palantir Technologies Inc.', sector: 'Technology', price: 172.17, change: '+5.24%', pct: 5.24, volume: '15.1 M', marketCondition: 'Risk On', badge: 'Buy setup' },
 ];
 
 @Injectable()
@@ -286,10 +286,10 @@ export class WatchlistService {
   private async enrichWatchlistStock(symbol: string) {
     const universeEntry = COVERED_UNIVERSE.find((u) => u.symbol === symbol);
 
-    let price = universeEntry?.price || 180.80;
-    let change = universeEntry?.pct || 2.80;
-    let dailyChange = universeEntry?.change || '+2.80%';
-    let volume = universeEntry?.volume || '214.8 M';
+    let price = universeEntry?.price || 150.49;
+    let change = universeEntry?.pct || 0.80;
+    let dailyChange = universeEntry?.change || '+0.80%';
+    let volume = universeEntry?.volume || '185.8 M';
     let companyName = universeEntry?.name || `${symbol} Corp`;
     let marketCondition = universeEntry?.marketCondition || 'Risk On';
     let signalSetup = universeEntry?.badge || 'Buy setup';

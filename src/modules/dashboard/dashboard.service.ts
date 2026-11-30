@@ -101,7 +101,7 @@ export class DashboardService {
         companyName: 'Costco Wholesale',
         type: 'BUY',
         subtext: 'Target reached',
-        triggerPrice: 931.00,
+        triggerPrice: 1097.81,
         distancePct: '0.96%',
       },
       {
@@ -109,7 +109,7 @@ export class DashboardService {
         companyName: 'Eli Lilly & Co',
         type: 'BUY',
         subtext: 'Eli Lilly & Co',
-        triggerPrice: 874.00,
+        triggerPrice: 1392.38,
         distancePct: '1.42%',
       },
       {
@@ -117,7 +117,7 @@ export class DashboardService {
         companyName: 'Financial Select SPDR',
         type: 'SELL',
         subtext: 'Financial Select SPDR',
-        triggerPrice: 55.40,
+        triggerPrice: 57.16,
         distancePct: '0.87%',
       },
       {
@@ -125,7 +125,7 @@ export class DashboardService {
         companyName: 'UnitedHealth Group',
         type: 'BUY',
         subtext: 'Closed on exit rule',
-        triggerPrice: 55.40,
+        triggerPrice: 351.41,
         distancePct: '0.87%',
       },
     ];
@@ -226,24 +226,51 @@ export class DashboardService {
     return {
       message: 'Approaching entry setups fetched successfully',
       data: [
-        { symbol: 'COST', companyName: 'Costco Wholesale', type: 'BUY', trigger: 931.00, distance: '0.96%' },
-        { symbol: 'LLY', companyName: 'Eli Lilly & Co', type: 'BUY', trigger: 874.00, distance: '1.42%' },
-        { symbol: 'XLF', companyName: 'Financial Select SPDR', type: 'SELL', trigger: 55.40, distance: '0.87%' },
-        { symbol: 'UNH', companyName: 'UnitedHealth Group', type: 'BUY', trigger: 55.40, distance: '0.87%' },
+        { symbol: 'COST', companyName: 'Costco Wholesale', type: 'BUY', trigger: 1097.81, distance: '0.96%' },
+        { symbol: 'LLY', companyName: 'Eli Lilly & Co', type: 'BUY', trigger: 1392.38, distance: '1.42%' },
+        { symbol: 'XLF', companyName: 'Financial Select SPDR', type: 'SELL', trigger: 57.16, distance: '0.87%' },
+        { symbol: 'UNH', companyName: 'UnitedHealth Group', type: 'BUY', trigger: 351.41, distance: '0.87%' },
       ],
     };
   }
 
   async getWatchlistMovement() {
+    const symbols = ['NVDA', 'MSFT', 'AAPL', 'AMZN', 'JPM'];
+    const fallbackRows: Record<string, { companyName: string; price: number; change: string; volume: string; signal: string }> = {
+      NVDA: { companyName: 'NVIDIA Corp', price: 150.49, change: '+0.80%', volume: '185.8M', signal: 'BUY Setup' },
+      MSFT: { companyName: 'Microsoft Corp', price: 492.85, change: '+0.60%', volume: '12.5M', signal: 'Open Signal' },
+      AAPL: { companyName: 'Apple Inc', price: 358.54, change: '+0.83%', volume: '22.7M', signal: 'Watching' },
+      AMZN: { companyName: 'Amazon.com Inc', price: 254.12, change: '+3.96%', volume: '27.3M', signal: 'BUY Setup' },
+      JPM: { companyName: 'JPMorgan Chase', price: 322.96, change: '+1.96%', volume: '3.5M', signal: 'Open Signal' },
+    };
+
+    const data = await Promise.all(
+      symbols.map(async (symbol) => {
+        const fb = fallbackRows[symbol];
+        try {
+          const q = await this.marketDataService.getQuote(symbol);
+          const d = q?.data;
+          if (d?.price) {
+            const pct = Number(d.percentChange ?? 0);
+            return {
+              symbol,
+              companyName: d.name || fb.companyName,
+              price: d.price,
+              change: `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`,
+              volume: d.volume ? `${(d.volume / 1e6).toFixed(1)}M` : fb.volume,
+              signal: fb.signal,
+            };
+          }
+        } catch {
+          // Use fallback row
+        }
+        return { symbol, ...fb };
+      }),
+    );
+
     return {
       message: 'Watchlist movement fetched successfully',
-      data: [
-        { symbol: 'NVDA', companyName: 'NVIDIA Corp', price: 182.42, change: '+2.80%', volume: '214.8M', signal: 'BUY Setup' },
-        { symbol: 'MSFT', companyName: 'Microsoft Corp', price: 518.36, change: '+1.19%', volume: '22.4M', signal: 'Open Signal' },
-        { symbol: 'AAPL', companyName: 'Apple Inc', price: 246.18, change: '-0.74%', volume: '48.9M', signal: 'Watching' },
-        { symbol: 'AMZN', companyName: 'Amazon.com Inc', price: 238.04, change: '-0.74%', volume: '48.9M', signal: 'BUY Setup' },
-        { symbol: 'JPM', companyName: 'JPMorgan Chase', price: 312.55, change: '+1.18%', volume: '38.2M', signal: 'Open Signal' },
-      ],
+      data,
     };
   }
 
