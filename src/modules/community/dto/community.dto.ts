@@ -4,8 +4,10 @@ import {
   IsOptional,
   IsArray,
   IsEnum,
+  IsIn,
   IsNumber,
   Min,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -23,18 +25,23 @@ export enum PostSortOption {
   MOST_REPLIES = 'most-replies',
 }
 
+/** Topics a post can be published under (also the feed's topic filters). */
+export const POST_TOPICS = ['Signals', 'Education', 'Market discussion', 'Platform help'] as const;
+
 export class CreatePostDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(150)
   title: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(5000)
   content: string;
 
   @IsString()
   @IsNotEmpty()
-  topic: string;
+  topic: string; // validated against POST_TOPICS (case-insensitive) in the service
 
   @IsOptional()
   @IsArray()
@@ -93,6 +100,11 @@ export class GetPostsQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  // 'public' = every member's posts (default), 'mine' = only the signed-in user's posts
+  @IsOptional()
+  @IsIn(['public', 'mine'])
+  scope?: string;
 }
 
 export class CreateCommentDto {

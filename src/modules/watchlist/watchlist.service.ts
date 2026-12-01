@@ -10,30 +10,20 @@ import { Model, Types } from 'mongoose';
 import { WatchlistItem, WatchlistItemDocument } from './schemas/watchlist-item.schema';
 import { AddWatchlistDto, GetWatchlistQueryDto, SearchUniverseQueryDto } from './dto/watchlist.dto';
 import { MarketDataService } from '../market-data/market-data.service';
-import { SignalsService } from '../signals/signals.service';
+import { StockScannerService } from '../stock-scanner/stock-scanner.service';
 import {
   createMeta,
   createPaginationInfo,
 } from '../../common/utils/pagination.util';
 
-// Curated universe for modal search and suggested scanner matches (fallback snapshot 2026-11-27)
-const COVERED_UNIVERSE = [
-  { symbol: 'NVDA', name: 'NVIDIA Corporation', sector: 'Technology', price: 150.49, change: '+0.80%', pct: 0.80, volume: '185.8 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'AAPL', name: 'Apple Inc.', sector: 'Technology', price: 358.54, change: '+0.83%', pct: 0.83, volume: '22.7 M', marketCondition: 'Risk On', badge: 'Hold' },
-  { symbol: 'AMZN', name: 'Amazon.com Inc.', sector: 'Consumer Cyclical', price: 254.12, change: '+3.96%', pct: 3.96, volume: '27.3 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'TSLA', name: 'Tesla, Inc.', sector: 'Consumer Cyclical', price: 400.00, change: '+5.22%', pct: 5.22, volume: '26.6 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'GOOGL', name: 'Alphabet Inc.', sector: 'Communication Services', price: 274.96, change: '+0.68%', pct: 0.68, volume: '22.6 M', marketCondition: 'Risk On', badge: 'Watch' },
-  { symbol: 'AMD', name: 'Advanced Micro Devices Inc.', sector: 'Technology', price: 424.54, change: '+4.56%', pct: 4.56, volume: '22.3 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'DIS', name: 'The Walt Disney Company', sector: 'Communication Services', price: 127.24, change: '+1.31%', pct: 1.31, volume: '6.9 M', marketCondition: 'Risk On', badge: 'Hold' },
-  { symbol: 'MSFT', name: 'Microsoft Corporation', sector: 'Technology', price: 492.85, change: '+0.60%', pct: 0.60, volume: '12.5 M', marketCondition: 'Risk On', badge: 'Open Signal' },
-  { symbol: 'AVGO', name: 'Broadcom Inc.', sector: 'Technology', price: 312.34, change: '+3.82%', pct: 3.82, volume: '17.1 M', marketCondition: 'Risk On', badge: 'Open Signal' },
-  { symbol: 'UNH', name: 'UnitedHealth Group Inc.', sector: 'Healthcare', price: 351.41, change: '+1.51%', pct: 1.51, volume: '3.1 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-  { symbol: 'CAT', name: 'Caterpillar Inc.', sector: 'Industrials', price: 561.74, change: '+3.32%', pct: 3.32, volume: '2.0 M', marketCondition: 'Risk On', badge: 'Hold' },
-  { symbol: 'LLY', name: 'Eli Lilly and Company', sector: 'Healthcare', price: 1392.38, change: '+0.01%', pct: 0.01, volume: '1.8 M', marketCondition: 'Risk Off', badge: 'Watch' },
-  { symbol: 'JPM', name: 'JPMorgan Chase & Co.', sector: 'Financial Services', price: 322.96, change: '+1.96%', pct: 1.96, volume: '3.5 M', marketCondition: 'Risk On', badge: 'Open Signal' },
-  { symbol: 'META', name: 'Meta Platforms Inc.', sector: 'Communication Services', price: 628.96, change: '+3.13%', pct: 3.13, volume: '11.1 M', marketCondition: 'Risk On', badge: 'Watch' },
-  { symbol: 'PLTR', name: 'Palantir Technologies Inc.', sector: 'Technology', price: 172.17, change: '+5.24%', pct: 5.24, volume: '15.1 M', marketCondition: 'Risk On', badge: 'Buy setup' },
-];
+/** Maximum tickers per user (each one costs a live-quote credit on every refresh). */
+export const MAX_WATCHLIST_TICKERS = 100;
+/** A stock counts as a "mover" when it is up or down at least this much today. */
+const MOVER_THRESHOLD_PCT = 2;
+
+const pctString = (n: number | null) => (n === null ? null : `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`);
+const volString = (v: number | null) =>
+  v === null ? null : v >= 1e6 ? `${(v / 1e6).toFixed(1)} M` : `${(v / 1e3).toFixed(0)} K`;
 
 @Injectable()
 export class WatchlistService {
@@ -43,93 +33,105 @@ export class WatchlistService {
     @InjectModel(WatchlistItem.name)
     private readonly watchlistModel: Model<WatchlistItemDocument>,
     private readonly marketDataService: MarketDataService,
-    private readonly signalsService: SignalsService,
+    private readonly scanner: StockScannerService,
   ) {}
 
-  // ─── Top 4 Header Statistics Cards (Screenshot 1) ───────────
-  async getStats(userId?: string | Types.ObjectId) {
-    const targetUserId = (userId && Types.ObjectId.isValid(userId.toString()))
-      ? new Types.ObjectId(userId.toString())
-      : new Types.ObjectId('000000000000000000000001');
-
-    const count = await this.watchlistModel.countDocuments({
-      userId: targetUserId,
-    });
-
-    // Anonymous callers get the demo count; authenticated users get their real data
-    if (userId) {
-      const live = await this.getWatchlist(userId, { limit: '1000' } as any);
-      return {
-        message: 'Watchlist statistics fetched successfully',
-        data: {
-          tickersTracked: count,
-          tickersTrackedFormatted: `${count}`,
-          tickersTrackedUniverseLabel: `${COVERED_UNIVERSE.length}`,
-          withOpenSignals: live.data.stats.withOpenSignals,
-          upToday: live.data.stats.upToday,
-          averageMove: live.data.stats.averageMove,
-          limitInfo: `${count} of unlimited tickers · updated at the close`,
-        },
-      };
+  private uid(userId: string | Types.ObjectId | undefined) {
+    if (!userId || !Types.ObjectId.isValid(userId.toString())) {
+      throw new BadRequestException('Sign in to use your watchlist');
     }
+    return new Types.ObjectId(userId.toString());
+  }
 
-    const itemsCount = count > 0 ? count : 7; // Default 7 watched stocks from Screenshot 1
+  // ─── Enriched rows: live quote + 30-day history + scanner classification ──
+  private async buildItems(userId: Types.ObjectId) {
+    const dbItems = await this.watchlistModel.find({ userId }).sort({ createdAt: -1 }).lean();
+    const symbols = dbItems.map((i) => i.symbol);
+    const { rows, dataAsOf } = await this.scanner.analyzeSymbols(symbols);
 
+    const items = dbItems.map((db) => {
+      const r: any = rows.get(db.symbol);
+      const pct: number | null = r && Number.isFinite(r.percentChange) ? r.percentChange : null;
+      return {
+        ticker: db.symbol,
+        companyName: r?.companyName ?? db.companyName ?? db.symbol,
+        price: r?.price != null ? `$${r.price.toFixed(2)}` : null,
+        numericPrice: r?.price ?? null,
+        dailyChange: pctString(pct),
+        percentChange: pct,
+        isPositive: pct === null ? null : pct >= 0,
+        sparkline: r?.sparkline ?? null,
+        volume: volString(r?.volume ?? null),
+        momentum: r?.momentum ?? null, // Strong / Improving / Weak
+        marketCondition: r?.marketCondition ?? null, // market-wide Risk-On / Neutral / Risk-Off
+        signalSetup: r?.signalSetup ?? null, // New Signal / Open Signal / Candidate / Watch
+        activeSignalId: r?.activeSignalId ?? null,
+        addedAt: (db as any).createdAt ?? db.addedAt,
+      };
+    });
+    return { items, dataAsOf };
+  }
+
+  private summarise(items: any[]) {
+    const withPct = items.filter((i) => i.percentChange !== null);
+    const avg = withPct.length ? withPct.reduce((s, i) => s + i.percentChange, 0) / withPct.length : null;
+    return {
+      tickersTracked: items.length,
+      withOpenSignals: items.filter((i) => i.activeSignalId).length,
+      upToday: withPct.filter((i) => i.percentChange > 0).length,
+      downToday: withPct.filter((i) => i.percentChange < 0).length,
+      averageMove: pctString(avg),
+    };
+  }
+
+  private limitInfo(count: number, dataAsOf: Date | null) {
+    const when = dataAsOf
+      ? ` · prices as of ${dataAsOf.toLocaleString('en-US', {
+          timeZone: 'America/New_York',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        })} ET`
+      : '';
+    return `${count} of ${MAX_WATCHLIST_TICKERS} tickers${when}`;
+  }
+
+  // ─── Header statistics cards ─────────────────────────────────
+  async getStats(userId?: string | Types.ObjectId) {
+    const { items, dataAsOf } = await this.buildItems(this.uid(userId));
     return {
       message: 'Watchlist statistics fetched successfully',
       data: {
-        tickersTracked: itemsCount,
-        tickersTrackedFormatted: `${itemsCount}`,
-        tickersTrackedUniverseLabel: '6,021.13',
-        withOpenSignals: 9,
-        upToday: 2,
-        averageMove: '+0.84%',
-        limitInfo: `${itemsCount} of unlimited tickers · updated at the close`,
+        ...this.summarise(items),
+        limitInfo: this.limitInfo(items.length, dataAsOf),
+        dataAsOf: dataAsOf?.toISOString() ?? null,
       },
     };
   }
 
-  // ─── List Watchlist Items (Matching Screenshot 1 Table) ──────
+  // ─── Watchlist table ─────────────────────────────────────────
   async getWatchlist(userId?: string | Types.ObjectId, query?: GetWatchlistQueryDto) {
-    const page = Number(query?.page || 1);
-    const limit = Number(query?.limit || 10);
+    const page = Math.max(1, Number(query?.page || 1));
+    const limit = Math.min(1000, Math.max(1, Number(query?.limit || 10)));
     const tab = query?.tab || 'all';
     const search = query?.search?.trim().toUpperCase() || '';
 
-    const targetUserId = (userId && Types.ObjectId.isValid(userId.toString()))
-      ? new Types.ObjectId(userId.toString())
-      : new Types.ObjectId('000000000000000000000001');
+    const { items: all, dataAsOf } = await this.buildItems(this.uid(userId));
+    let items = all;
 
-    const dbItems = await this.watchlistModel
-      .find({ userId: targetUserId })
-      .sort({ createdAt: -1 })
-      .lean();
-    let userSymbols = dbItems.map((i) => i.symbol);
-
-    // If user has no items saved yet, display the default 7 tickers from Screenshot 1
-    if (userSymbols.length === 0 && !userId) {
-      userSymbols = ['NVDA', 'AAPL', 'AMZN', 'TSLA', 'GOOGL', 'AMD', 'DIS'];
-    }
-
-    // Build enriched data for each symbol
-    let items = await Promise.all(
-      userSymbols.map((sym) => this.enrichWatchlistStock(sym)),
-    );
-
-    // Filter by Tab: 'all' | 'with_signal' | 'movers'
     if (tab === 'with_signal') {
-      items = items.filter((item) => item.signalSetup !== 'Hold');
+      // Stocks that have a published PureBullion signal (new or open).
+      items = items.filter((i) => i.activeSignalId);
     } else if (tab === 'movers') {
-      items.sort((a, b) => Math.abs(b.percentChange) - Math.abs(a.percentChange));
+      // Stocks up or down 2%+ today, biggest move first.
+      items = items
+        .filter((i) => i.percentChange !== null && Math.abs(i.percentChange) >= MOVER_THRESHOLD_PCT)
+        .sort((a, b) => Math.abs(b.percentChange!) - Math.abs(a.percentChange!));
     }
 
-    // Filter by Search query
     if (search) {
-      items = items.filter(
-        (item) =>
-          item.ticker.includes(search) ||
-          item.companyName.toUpperCase().includes(search),
-      );
+      items = items.filter((i) => i.ticker.includes(search) || i.companyName.toUpperCase().includes(search));
     }
 
     const total = items.length;
@@ -141,62 +143,52 @@ export class WatchlistService {
       data: {
         watchlist: paginated,
         paginationInfo: createPaginationInfo(page, limit, total),
-        stats: {
-          tickersTracked: total,
-          withOpenSignals: items.filter((i) => i.activeSignalId).length || (userId ? 0 : 9),
-          upToday: items.filter((i) => i.percentChange > 0).length,
-          averageMove: this.calcAverageMove(items),
-          limitInfo: `${total} of unlimited tickers · updated at the close`,
-        },
+        // Summary always describes the whole watchlist, not the current tab.
+        stats: { ...this.summarise(all), limitInfo: this.limitInfo(all.length, dataAsOf) },
+        dataAsOf: dataAsOf?.toISOString() ?? null,
       },
     };
   }
 
-  // ─── Add Ticker to Watchlist ─────────────────────────────────
+  // ─── Add ─────────────────────────────────────────────────────
   async addTicker(userId: string | Types.ObjectId | undefined, dto: AddWatchlistDto) {
+    const uid = this.uid(userId);
     const symbol = dto.symbol.replace(/[{}\s]/g, '').toUpperCase();
-    if (!symbol) throw new BadRequestException('A valid stock ticker is required');
+    if (!/^[A-Z][A-Z.-]{0,9}$/.test(symbol)) throw new BadRequestException('A valid stock ticker is required');
 
-    const uid = (userId && Types.ObjectId.isValid(userId.toString()))
-      ? new Types.ObjectId(userId.toString())
-      : new Types.ObjectId('000000000000000000000001');
-
-    // Check if already in watchlist
-    const exists = await this.watchlistModel.findOne({ userId: uid, symbol });
-    if (exists) {
+    if (await this.watchlistModel.findOne({ userId: uid, symbol })) {
       throw new ConflictException(`${symbol} is already in your watchlist`);
     }
+    if ((await this.watchlistModel.countDocuments({ userId: uid })) >= MAX_WATCHLIST_TICKERS) {
+      throw new BadRequestException(`Your watchlist is full (${MAX_WATCHLIST_TICKERS} tickers). Remove one first.`);
+    }
+
+    // Only real, quotable US securities can be added.
+    const quotes = await this.marketDataService.getBatchQuotes([symbol]);
+    const quote = quotes.get(symbol);
+    if (!quote) throw new NotFoundException(`${symbol} was not found as a US-listed stock or ETF`);
 
     const item = await this.watchlistModel.create({
       userId: uid,
       symbol,
-      companyName: dto.companyName || `${symbol} Corp`,
+      companyName: quote.name || dto.companyName || symbol,
       notes: dto.notes,
       addedAt: new Date(),
     });
 
-    return {
-      message: `${symbol} successfully added to your watchlist`,
-      data: item,
-    };
+    return { message: `${symbol} added to your watchlist`, data: item };
   }
 
-  // ─── Remove Ticker from Watchlist ──────────────────────────────
+  // ─── Remove ──────────────────────────────────────────────────
   async removeTicker(userId: string | Types.ObjectId | undefined, symbolOrId: string) {
-    const uid = (userId && Types.ObjectId.isValid(userId.toString()))
-      ? new Types.ObjectId(userId.toString())
-      : new Types.ObjectId('000000000000000000000001');
-
-    const isId = Types.ObjectId.isValid(symbolOrId);
-
+    const uid = this.uid(userId);
+    const isId = Types.ObjectId.isValid(symbolOrId) && symbolOrId.length === 24;
     const query = isId
       ? { _id: new Types.ObjectId(symbolOrId), userId: uid }
       : { symbol: symbolOrId.toUpperCase(), userId: uid };
 
     const deleted = await this.watchlistModel.findOneAndDelete(query);
-    if (!deleted) {
-      throw new NotFoundException(`Ticker ${symbolOrId} not found in your watchlist`);
-    }
+    if (!deleted) throw new NotFoundException(`Ticker ${symbolOrId} not found in your watchlist`);
 
     return {
       message: `${symbolOrId.toUpperCase()} removed from your watchlist`,
@@ -204,142 +196,80 @@ export class WatchlistService {
     };
   }
 
-  // ─── Suggested from Scanner Matches (Screenshot 2 Modal) ─────
+  // ─── Add-ticker modal: suggestions ───────────────────────────
+  // Published signals first, then the strongest live scanner candidates you aren't watching yet.
   async getSuggestions(userId?: string | Types.ObjectId) {
-    let watchedSet = new Set<string>();
-
-    const targetUserId = (userId && Types.ObjectId.isValid(userId.toString()))
-      ? new Types.ObjectId(userId.toString())
-      : new Types.ObjectId('000000000000000000000001');
-
-    const userItems = await this.watchlistModel.find({
-      userId: targetUserId,
-    }).select('symbol');
-    watchedSet = new Set(userItems.map((i) => i.symbol));
-
-    // Exact suggestions seen in Screenshot 2 modal
-    const suggestions = [
-      { symbol: 'AVGO', name: 'Broadcom Inc', change: '+1.97%', isPositive: true },
-      { symbol: 'UNH', name: 'UnitedHealth Grp', change: '+1.27%', isPositive: true },
-      { symbol: 'CAT', name: 'Caterpillar Inc', change: '+1.16%', isPositive: true },
-      { symbol: 'LLY', name: 'Eli Lilly & Co', change: '-0.71%', isPositive: false },
-    ];
-
-    const enriched = suggestions.map((s) => ({
-      ...s,
-      isAdded: watchedSet.has(s.symbol),
-    }));
+    const uid = this.uid(userId);
+    const watched = new Set((await this.watchlistModel.find({ userId: uid }).select('symbol').lean()).map((i) => i.symbol));
+    const rows = await this.scanner.getSuggestionRows(watched, 8);
 
     return {
       message: 'Scanner match suggestions fetched successfully',
-      data: enriched,
+      data: rows.map((r) => ({
+        symbol: r.ticker,
+        name: r.companyName,
+        change: pctString(r.percentChange),
+        isPositive: r.percentChange === null ? null : r.percentChange >= 0,
+        reason: r.signalId ? (r.signalSetup === 'New Signal' ? 'New signal' : 'Open signal') : 'Scanner candidate',
+        isAdded: false,
+      })),
     };
   }
 
-  // ─── Search Covered Universe (Screenshot 2 Search Input) ─────
-  async searchUniverse(dto: SearchUniverseQueryDto) {
-    const q = dto.q?.trim().toUpperCase() || '';
-    if (!q) {
-      return {
-        message: 'Covered universe results',
-        data: COVERED_UNIVERSE.slice(0, 8),
-      };
+  // ─── Add-ticker modal: search any US stock ───────────────────
+  async searchUniverse(dto: SearchUniverseQueryDto, userId?: string | Types.ObjectId) {
+    const q = dto.q?.trim() ?? '';
+    if (!q) return { message: 'Covered universe results', data: [] };
+
+    const uid = this.uid(userId);
+    const watched = new Set((await this.watchlistModel.find({ userId: uid }).select('symbol').lean()).map((i) => i.symbol));
+
+    // 1) the live scanner universe (instant, already quoted)  2) any US stock via symbol search
+    const upper = q.toUpperCase();
+    const local = (await this.marketDataService.getUniverseQuotes())
+      .filter((u) => String(u.symbol).startsWith(upper) || String(u.name ?? '').toUpperCase().includes(upper))
+      .slice(0, 8)
+      .map((u) => ({ symbol: u.symbol as string, name: (u.name ?? u.symbol) as string }));
+    const remote = (await this.marketDataService.searchSymbols(q)).map((x) => ({ symbol: x.symbol, name: x.name }));
+
+    const merged: { symbol: string; name: string }[] = [];
+    for (const r of [...local, ...remote]) {
+      if (!merged.some((m) => m.symbol === r.symbol)) merged.push(r);
     }
+    // Exact ticker match first.
+    merged.sort((a, b) => Number(b.symbol === upper) - Number(a.symbol === upper));
+    const top = merged.slice(0, 10);
 
-    const matches = COVERED_UNIVERSE.filter(
-      (item) => item.symbol.includes(q) || item.name.toUpperCase().includes(q),
-    );
+    const quotes = await this.marketDataService.getBatchQuotes(top.map((t) => t.symbol));
+    const data = top
+      .filter((t) => quotes.has(t.symbol)) // only securities that actually trade/quote
+      .map((t) => {
+        const quote = quotes.get(t.symbol);
+        return {
+          symbol: t.symbol,
+          name: quote.name ?? t.name,
+          price: quote.price,
+          change: pctString(Number.isFinite(quote.percentChange) ? quote.percentChange : null),
+          pct: Number.isFinite(quote.percentChange) ? quote.percentChange : null,
+          isAdded: watched.has(t.symbol),
+        };
+      });
 
-    return {
-      message: 'Search results fetched successfully',
-      data: matches,
-    };
+    return { message: 'Search results fetched successfully', data };
   }
 
-  // ─── Export Watchlist (Screenshot 1 "Export" Button) ──────────
+  // ─── Export (CSV; the app builds the PDF report on the client) ──
   async exportWatchlist(userId?: string | Types.ObjectId, format = 'json') {
-    const watchlistRes = await this.getWatchlist(userId);
-    const items = watchlistRes.data.watchlist;
+    const { items } = await this.buildItems(this.uid(userId));
 
     if (format === 'csv') {
-      const headers = 'Ticker,Company Name,Price,Daily Change,Volume,Market Condition,Signal Setup\n';
-      const rows = items
-        .map(
-          (i) =>
-            `"${i.ticker}","${i.companyName}","${i.price}","${i.dailyChange}","${i.volume}","${i.marketCondition}","${i.signalSetup}"`,
-        )
-        .join('\n');
-      return {
-        message: 'Watchlist exported as CSV',
-        contentType: 'text/csv',
-        data: headers + rows,
-      };
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const headers = ['Ticker', 'Company', 'Price', 'Daily change', 'Volume', 'Momentum', 'Signal setup'];
+      const rows = items.map((i) =>
+        [i.ticker, i.companyName, i.price, i.dailyChange, i.volume, i.momentum, i.signalSetup].map(esc).join(','),
+      );
+      return { message: 'Watchlist exported as CSV', contentType: 'text/csv', data: [headers.join(','), ...rows].join('\n') };
     }
-
-    return {
-      message: 'Watchlist exported as JSON',
-      data: items,
-    };
-  }
-
-  // ─── Enrichment Helper ───────────────────────────────────────
-  private async enrichWatchlistStock(symbol: string) {
-    const universeEntry = COVERED_UNIVERSE.find((u) => u.symbol === symbol);
-
-    let price = universeEntry?.price || 150.49;
-    let change = universeEntry?.pct || 0.80;
-    let dailyChange = universeEntry?.change || '+0.80%';
-    let volume = universeEntry?.volume || '185.8 M';
-    let companyName = universeEntry?.name || `${symbol} Corp`;
-    let marketCondition = universeEntry?.marketCondition || 'Risk On';
-    let signalSetup = universeEntry?.badge || 'Buy setup';
-
-    try {
-      const q = await this.marketDataService.getQuote(symbol);
-      if (q?.data?.price) {
-        price = q.data.price;
-        change = q.data.percentChange;
-        dailyChange = `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`;
-        volume = q.data.volume ? `${(q.data.volume / 1e6).toFixed(1)} M` : volume;
-        if (q.data.name) companyName = q.data.name;
-      }
-    } catch {
-      // Use fallback
-    }
-
-    // Generate realistic 30-day sparkline
-    const base = price * 0.95;
-    const sparkline = [
-      base,
-      base + 1.2,
-      base + 0.8,
-      base + 2.5,
-      base + 3.1,
-      base + 2.8,
-      base + 4.2,
-      base + 5.0,
-      price,
-    ];
-
-    return {
-      ticker: symbol,
-      companyName,
-      price: `$${price.toFixed(2)}`,
-      numericPrice: price,
-      dailyChange,
-      percentChange: change,
-      isPositive: change >= 0,
-      sparkline,
-      volume,
-      marketCondition, // 'Risk On' | 'Risk Off'
-      signalSetup, // 'Buy setup' | 'Hold' | 'Sell' | 'Open Signal'
-      activeSignalId: symbol === 'NVDA' ? 'PB-2481' : symbol === 'MSFT' ? 'PB-2480' : symbol === 'AVGO' ? 'PB-2479' : null,
-    };
-  }
-
-  private calcAverageMove(items: any[]): string {
-    if (!items || items.length === 0) return '0.00%';
-    const avg = items.reduce((sum, i) => sum + (i.percentChange || 0), 0) / items.length;
-    return `${avg >= 0 ? '+' : ''}${avg.toFixed(2)}%`;
+    return { message: 'Watchlist exported as JSON', data: items };
   }
 }

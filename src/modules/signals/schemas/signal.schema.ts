@@ -62,11 +62,17 @@ export class Signal {
   @Prop({ type: String, enum: ['Long', 'Short'], default: 'Long' })
   direction: string;
 
+  // 'Signal engine' = published automatically by the model, 'Admin' = published by hand
   @Prop({ type: String, default: 'Signal engine' })
   source: string;
 
-  @Prop({ type: String, default: '+5.8%' })
-  performance: string;
+  // Why a closed signal was closed (set by the tracker): target hit, stop hit, time limit, or manual.
+  @Prop({ type: String, enum: ['target', 'stop', 'expired', 'manual'] })
+  closeReason: string;
+
+  // Composite 0-100 score of the six condition families when the signal was published.
+  @Prop({ type: Number })
+  compositeScore: number;
 
   @Prop({
     type: String,
