@@ -22,6 +22,18 @@ export class MarketDataController {
     return this.marketDataService.getIndices();
   }
 
+  // ─── Market Breadth (advancing / declining / unchanged) ──────
+  @Get('breadth')
+  getBreadth() {
+    return this.marketDataService.getBreadth();
+  }
+
+  // ─── Sector Performance (SPDR sector ETFs, 1D %) ─────────────
+  @Get('sectors')
+  getSectors() {
+    return this.marketDataService.getSectors();
+  }
+
   // ─── Market State (Open / Closed) ────────────────────────────
   @Get('market-state')
   getMarketState() {

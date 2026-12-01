@@ -166,8 +166,8 @@ export class DashboardService {
       price: w.numericPrice,
       change: w.dailyChange,
       isPositive: w.isPositive,
-      volume: String(w.volume).replace(' ', ''),
-      signalBadge: w.activeSignalId ? 'Open Signal' : w.signalSetup === 'Buy setup' ? 'BUY Setup' : 'Watching',
+      volume: w.volume ? String(w.volume).replace(' ', '') : '—',
+      signalBadge: w.activeSignalId ? 'Open Signal' : w.signalSetup === 'Candidate' ? 'BUY Setup' : 'Watching',
       sparkline: w.sparkline,
     }));
 

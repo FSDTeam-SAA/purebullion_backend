@@ -230,6 +230,17 @@ export class GetSignalsQueryDto {
   @IsOptional()
   @IsIn(['newest', 'oldest'])
   sort?: string;
+
+  // Only signals published inside this window (by opened date): 7d, 30d, 90d, 1y or all
+  @IsOptional()
+  @IsIn(['7d', '30d', '90d', '1y', 'all'])
+  period?: string;
+}
+
+export class GetSignalPeriodDto {
+  @IsOptional()
+  @IsIn(['7d', '30d', '90d', '1y', 'all'])
+  period?: string;
 }
 
 export class GetAdminSignalsQueryDto {

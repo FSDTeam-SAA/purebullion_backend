@@ -46,6 +46,11 @@ export class ResponseInterceptor implements NestInterceptor {
             success: true,
             message: response.message ?? 'Request successful',
             ...(response.meta && { meta: response.meta }),
+            // Data-freshness fields used by the market-data endpoints
+            ...(response.asOf !== undefined && { asOf: response.asOf }),
+            ...(response.stale !== undefined && { stale: response.stale }),
+            ...(response.kind !== undefined && { kind: response.kind }),
+            ...(response.source !== undefined && { source: response.source }),
             data: response.data ?? null,
             responseTime,
           };

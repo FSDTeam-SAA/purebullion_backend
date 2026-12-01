@@ -61,6 +61,20 @@ export class CommunityController {
     return this.communityService.getStatistics(user?._id?.toString());
   }
 
+  // ─── Topic chips with live counts (?scope=public|mine) ──────
+  @Get('topics')
+  @UseGuards(JwtAuthGuard)
+  getTopics(@CurrentUser() user?: UserDocument, @Query('scope') scope?: string) {
+    return this.communityService.getTopics(user?._id?.toString() || null, scope);
+  }
+
+  // ─── Trending discussions (real engagement, last 14 days) ────
+  @Public()
+  @Get('trending')
+  getTrending(@Query('limit') limit?: string) {
+    return this.communityService.getTrending(Number(limit) || 5);
+  }
+
   // ─── Feed Posts ─────────────────────────────────────────────
   @Get('posts')
   @UseGuards(JwtAuthGuard)

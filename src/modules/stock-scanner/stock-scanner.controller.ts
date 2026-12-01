@@ -23,8 +23,8 @@ export class StockScannerController {
   // ─── Header Stats (Securities scanned, Matches, New since open, Last run) ──
   @Public()
   @Get('stats')
-  getStats() {
-    return this.stockScannerService.getStats();
+  getStats(@Query() dto: RunScanDto) {
+    return this.stockScannerService.getStats(dto);
   }
 
   // ─── Run Scan with Multi-Parameter Filters (Screenshot 1) ──────
@@ -58,7 +58,7 @@ export class StockScannerController {
 
   // ─── Presets: Delete Preset ────────────────────────────────────
   @Delete('presets/:id')
-  deletePreset(@Param('id') id: string) {
-    return this.stockScannerService.deletePreset(id);
+  deletePreset(@Param('id') id: string, @CurrentUser() user?: UserDocument) {
+    return this.stockScannerService.deletePreset(id, user?._id);
   }
 }

@@ -54,6 +54,10 @@ export class RunScanDto {
   sort?: string = 'Momentum';
 
   @IsOptional()
+  @IsString()
+  refresh?: string; // '1' = refresh live quotes (Run scan button)
+
+  @IsOptional()
   @IsNumberString()
   page?: string;
 

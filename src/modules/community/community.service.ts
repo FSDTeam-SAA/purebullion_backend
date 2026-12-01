@@ -3,7 +3,6 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
-  OnModuleInit,
   Logger,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -34,6 +33,7 @@ import {
   GetCommentsQueryDto,
   ReportContentDto,
   UpdateReportStatusDto,
+  POST_TOPICS,
 } from './dto/community.dto';
 import {
   createMeta,
@@ -42,7 +42,7 @@ import {
 import { CloudinaryService } from '../../infrastructure/cloudinary/cloudinary.service';
 
 @Injectable()
-export class CommunityService implements OnModuleInit {
+export class CommunityService {
   private readonly logger = new Logger(CommunityService.name);
 
   constructor(
@@ -58,10 +58,6 @@ export class CommunityService implements OnModuleInit {
     private readonly userModel: Model<UserDocument>,
     private readonly cloudinaryService: CloudinaryService,
   ) {}
-
-  async onModuleInit() {
-    await this.seedDefaultCommunityPostsIfEmpty();
-  }
 
   // ─── Format Helpers ──────────────────────────────────────────
 
@@ -85,75 +81,10 @@ export class CommunityService implements OnModuleInit {
     return `${Math.floor(months / 12)}y ago`;
   }
 
-  // ─── Seeding Initial Posts (Matching UI Screenshot) ─────────
-
-  async seedDefaultCommunityPostsIfEmpty() {
-    const count = await this.postModel.countDocuments();
-    if (count > 0) return;
-
-    // Find or create a demo author user
-    let demoUser = await this.userModel.findOne({ email: 'admin@purebullion.com' });
-    if (!demoUser) {
-      demoUser = await this.userModel.findOne();
-    }
-    if (!demoUser) return;
-
-    this.logger.log('Seeding initial community posts...');
-
-    const samplePosts = [
-      {
-        author: demoUser._id,
-        title: 'How are people sizing the NVDA setup relative to their stop?',
-        content:
-          "The stop is 2.9% away which is tighter than most of the signals I've taken this quarter. Curious whether people size to a fixed dollar risk or a fixed position size. I've been doing fixed dollar risk for about six months and it has changed how the losing trades feel more than how the winners pay.",
-        topic: 'Signals',
-        media: [
-          'https://images.unsplash.com/photo-1591488320449-011701bb6704?auto=format&fit=crop&w=600&q=80',
-        ],
-        mediaType: 'image',
-        likesCount: 19,
-        repliesCount: 19,
-        status: 'active',
-        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000), // 2h ago
-      },
-      {
-        author: demoUser._id,
-        title: 'Has anyone noticed the recent volatility in tech stocks?',
-        content:
-          "It's been quite a ride lately, with some stocks jumping while others are falling. I wonder if this is a temporary phase or a sign of a bigger market shift. Are traders adjusting their strategies in response to this?",
-        topic: 'Market Trends',
-        media: [],
-        mediaType: 'none',
-        likesCount: 15,
-        repliesCount: 15,
-        status: 'active',
-        createdAt: new Date(Date.now() - 60 * 60 * 1000), // 1h ago
-      },
-      {
-        author: demoUser._id,
-        title: 'What are the best strategies for trading options in this market?',
-        content:
-          'Given the current market dynamics, I’m curious about strategies that have worked well for others. Should we focus on spreads or straddles? Any insights on risk management would also be appreciated!',
-        topic: 'Options Strategies',
-        media: [
-          'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?auto=format&fit=crop&w=600&q=80',
-        ],
-        mediaType: 'image',
-        likesCount: 22,
-        repliesCount: 22,
-        status: 'active',
-        createdAt: new Date(Date.now() - 30 * 60 * 1000), // 30m ago
-      },
-    ];
-
-    await this.postModel.insertMany(samplePosts);
-    this.logger.log('Initial community posts seeded successfully.');
-  }
-
   // ─── Community Statistics (Cards at Top) ────────────────────
 
   async getStatistics(userId?: string) {
-    const [totalMembers, totalPosts, totalLikesAgg] = await Promise.all([
+    const [totalMembers, totalPosts, likesAgg] = await Promise.all([
       this.userModel.countDocuments({ role: RoleType.USER }),
       this.postModel.countDocuments({ status: 'active' }),
       this.postModel.aggregate<{ _id: null; total: number }>([
@@ -161,38 +92,87 @@ export class CommunityService implements OnModuleInit {
         { $group: { _id: null, total: { $sum: '$likesCount' } } },
       ]),
     ]);
+    const totalCommunityLikes = likesAgg[0]?.total || 0;
 
     let userTotalPosts = 0;
     let userTotalLikes = 0;
-
     if (userId && Types.ObjectId.isValid(userId)) {
-      const userObjectId = new Types.ObjectId(userId);
-      const [uPosts, uLikesAgg] = await Promise.all([
-        this.postModel.countDocuments({ author: userObjectId, status: 'active' }),
+      const me = new Types.ObjectId(userId);
+      const [uPosts, uLikes] = await Promise.all([
+        this.postModel.countDocuments({ author: me, status: 'active' }),
         this.postModel.aggregate<{ _id: null; total: number }>([
-          { $match: { author: userObjectId, status: 'active' } },
+          { $match: { author: me, status: 'active' } },
           { $group: { _id: null, total: { $sum: '$likesCount' } } },
         ]),
       ]);
       userTotalPosts = uPosts;
-      userTotalLikes = uLikesAgg[0]?.total || 0;
+      userTotalLikes = uLikes[0]?.total || 0;
     }
 
-    const totalCommunityLikes = totalLikesAgg[0]?.total || 0;
-
+    // Every number below is counted from the database; nothing is a placeholder.
     return {
       message: 'Community statistics fetched successfully',
       data: {
         totalMembers,
-        formattedMembers: (totalMembers || 1240).toLocaleString(),
-        userTotalPosts: userId ? userTotalPosts : 47, // 47 shown in screenshot
-        userTotalLikes: userId ? userTotalLikes : 1200,
-        formattedLikes: this.formatNumber(
-          userId && userTotalLikes > 0 ? userTotalLikes : totalCommunityLikes || 1200,
-        ), // "1.2k" shown in screenshot
+        formattedMembers: totalMembers.toLocaleString('en-US'),
         totalPosts,
+        formattedPosts: totalPosts.toLocaleString('en-US'),
         totalCommunityLikes,
+        formattedCommunityLikes: this.formatNumber(totalCommunityLikes),
+        userTotalPosts,
+        userTotalLikes,
+        formattedLikes: this.formatNumber(userTotalLikes),
       },
+    };
+  }
+
+  // ─── Topic filter chips with live counts ─────────────────────
+  async getTopics(currentUserId: string | null, scope?: string) {
+    const match: Record<string, any> = { status: 'active' };
+    if (scope === 'mine') {
+      if (!currentUserId || !Types.ObjectId.isValid(currentUserId)) return { message: 'Topics fetched', data: { total: 0, topics: [] } };
+      match.author = new Types.ObjectId(currentUserId);
+    }
+    const rows = await this.postModel.aggregate<{ _id: string; n: number }>([
+      { $match: match },
+      { $group: { _id: { $toLower: '$topic' }, n: { $sum: 1 } } },
+    ]);
+    const byTopic = new Map(rows.map((r) => [r._id, r.n]));
+    const total = rows.reduce((s, r) => s + r.n, 0);
+    return {
+      message: 'Topics fetched successfully',
+      data: {
+        total,
+        topics: POST_TOPICS.map((t) => ({ topic: t, count: byTopic.get(t.toLowerCase()) ?? 0 })),
+      },
+    };
+  }
+
+  // ─── Trending discussions (real engagement, last 14 days) ────
+  // score = likes + 2 x replies; only posts with real engagement qualify.
+  async getTrending(limit = 5) {
+    const since = new Date(Date.now() - 14 * 86400000);
+    const posts = await this.postModel
+      .aggregate<any>([
+        { $match: { status: 'active', createdAt: { $gte: since } } },
+        { $addFields: { score: { $add: ['$likesCount', { $multiply: ['$repliesCount', 2] }] } } },
+        { $match: { score: { $gt: 0 } } },
+        { $sort: { score: -1, createdAt: -1 } },
+        { $limit: Math.min(20, Math.max(1, limit)) },
+        { $project: { title: 1, topic: 1, likesCount: 1, repliesCount: 1, createdAt: 1, score: 1 } },
+      ])
+      .exec();
+    return {
+      message: 'Trending discussions fetched successfully',
+      data: posts.map((p) => ({
+        _id: p._id,
+        title: p.title,
+        topic: p.topic,
+        likesCount: p.likesCount || 0,
+        repliesCount: p.repliesCount || 0,
+        timeAgo: this.formatTimeAgo(p.createdAt),
+        createdAt: p.createdAt,
+      })),
     };
   }
 
@@ -203,16 +183,29 @@ export class CommunityService implements OnModuleInit {
     const limit = Number(query.limit || 10);
     const filter: Record<string, any> = { status: 'active' };
 
+    // Tab: "My posts" shows only the signed-in user's posts; "Public posts" shows everyone's.
+    if (query.scope === 'mine') {
+      if (!currentUserId || !Types.ObjectId.isValid(currentUserId)) {
+        return {
+          message: 'Community feed fetched successfully',
+          meta: createMeta(page, limit, 0),
+          data: { posts: [], paginationInfo: createPaginationInfo(page, limit, 0) },
+        };
+      }
+      filter.author = new Types.ObjectId(currentUserId);
+    }
+
     // Topic Filter
     if (query.topic && query.topic.toLowerCase() !== 'all' && query.topic.toLowerCase() !== 'all discussions') {
-      filter.topic = { $regex: new RegExp(`^${query.topic.replace(/-/g, ' ')}$`, 'i') };
+      filter.topic = { $regex: new RegExp(`^${query.topic.replace(/-/g, ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') };
     }
 
     // Search Filter
     if (query.search && query.search.trim()) {
+      const term = query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [
-        { title: { $regex: query.search.trim(), $options: 'i' } },
-        { content: { $regex: query.search.trim(), $options: 'i' } },
+        { title: { $regex: term, $options: 'i' } },
+        { content: { $regex: term, $options: 'i' } },
       ];
     }
 
@@ -253,7 +246,8 @@ export class CommunityService implements OnModuleInit {
         _id: post._id,
         title: post.title,
         content: post.content,
-        topic: post.topic,
+        // Show older posts stored in a different letter case under the standard topic name.
+        topic: POST_TOPICS.find((t) => t.toLowerCase() === String(post.topic).toLowerCase()) ?? post.topic,
         media: post.media || [],
         mediaType: post.mediaType || 'none',
         likesCount: post.likesCount || 0,
@@ -354,11 +348,14 @@ export class CommunityService implements OnModuleInit {
       }
     }
 
+    const topic = POST_TOPICS.find((t) => t.toLowerCase() === dto.topic.trim().toLowerCase());
+    if (!topic) throw new BadRequestException(`Topic must be one of: ${POST_TOPICS.join(', ')}`);
+
     const newPost = await this.postModel.create({
       author: new Types.ObjectId(userId.toString()),
       title: dto.title.trim(),
       content: dto.content.trim(),
-      topic: dto.topic.trim(),
+      topic,
       media: mediaUrls,
       mediaType: mediaUrls.length > 0 && mediaType === 'none' ? 'image' : mediaType,
       likesCount: 0,
