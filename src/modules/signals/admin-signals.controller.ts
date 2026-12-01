@@ -18,15 +18,19 @@ import {
   UpdateAdminSignalStatusDto,
 } from './dto/signal.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { Public } from '../../common/decorators/public.decorator';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { RoleType } from '../../common/enums/role.enum';
+import type { UserDocument } from '../auth/schemas/user.schema';
 
 @Controller('admin/signals')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(RoleType.ADMIN) // every admin signal endpoint requires a signed-in admin
 export class AdminSignalsController {
   constructor(private readonly signalsService: SignalsService) {}
 
-  // ─── 1. Top 3 KPI Cards (Active signals: 24, Target reached: 68.4%, Reward: 1 : 2.8) ───
-  @Public()
+  // ─── 1. Top 3 KPI Cards (active signals, target-reached rate, average reward) ───
   @Get('stats')
   getAdminStats(): Promise<any> {
     return this.signalsService.getAdminStats();
@@ -34,7 +38,6 @@ export class AdminSignalsController {
 
   // ─── 2. Admin Signals Table (Matching Screenshot) ──────────────────────────────────
   // Supports ?tab=all|performance|archived & ?status=active|suspended & ?search= & ?page=1 & ?limit=9
-  @Public()
   @Get()
   getAdminSignals(
     @Query() query: GetAdminSignalsQueryDto,
@@ -43,7 +46,6 @@ export class AdminSignalsController {
   }
 
   // ─── 3. Toggle Signal Status (Active ↔ Suspended) ───────────────────────────────────
-  @Public()
   @Patch(':id/status')
   updateAdminSignalStatus(
     @Param('id') id: string,
@@ -53,14 +55,12 @@ export class AdminSignalsController {
   }
 
   // ─── 4. Admin Create / Publish Signal ──────────────────────────────────────────────
-  @Public()
   @Post()
-  createSignal(@Body() dto: CreateSignalDto): Promise<any> {
-    return this.signalsService.createSignal(dto);
+  createSignal(@Body() dto: CreateSignalDto, @CurrentUser() user: UserDocument): Promise<any> {
+    return this.signalsService.createSignal(dto, user?._id);
   }
 
   // ─── 5. Admin Update Signal ────────────────────────────────────────────────────────
-  @Public()
   @Put(':id')
   updateSignal(
     @Param('id') id: string,
@@ -70,7 +70,6 @@ export class AdminSignalsController {
   }
 
   // ─── 6. Admin Delete Signal ────────────────────────────────────────────────────────
-  @Public()
   @Delete(':id')
   deleteSignal(@Param('id') id: string): Promise<any> {
     return this.signalsService.deleteSignal(id);

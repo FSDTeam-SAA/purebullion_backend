@@ -2,7 +2,6 @@ import {
   Injectable,
   NotFoundException,
   Logger,
-  OnModuleInit,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -20,7 +19,7 @@ import { AlertsGateway } from '../alerts/alerts.gateway';
 import { createMeta } from '../../common/utils/pagination.util';
 
 @Injectable()
-export class AnnouncementService implements OnModuleInit {
+export class AnnouncementService {
   private readonly logger = new Logger(AnnouncementService.name);
 
   constructor(
@@ -29,10 +28,6 @@ export class AnnouncementService implements OnModuleInit {
     private readonly alertsService: AlertsService,
     private readonly alertsGateway: AlertsGateway,
   ) {}
-
-  async onModuleInit(): Promise<void> {
-    await this.seedInitialAnnouncements();
-  }
 
   // ─── ADMIN: Create Announcement ────────────────────────────────────
   async create(
@@ -198,40 +193,4 @@ export class AnnouncementService implements OnModuleInit {
       data: announcements,
     };
   }
-
-  // ─── Initial Seeding of Announcements ──────────────────────────────
-  private async seedInitialAnnouncements(): Promise<void> {
-    const count = await this.announcementModel.countDocuments();
-    if (count > 0) return;
-
-    this.logger.log('Seeding initial announcements...');
-
-    await this.announcementModel.create([
-      {
-        title: 'Scanner update: two new exit conditions',
-        slug: 'scanner-update-two-new-exit-conditions',
-        message:
-          'Volatility expansion and relative-strength deterioration are now available in the stock scanner parameter matrix.',
-        type: 'scanner_update',
-        targetTiers: ['all'],
-        priority: 'high',
-        isPublished: true,
-        author: 'PureBullion Product Team',
-        publishedAt: new Date(Date.now() - 86400000), // Yesterday
-      },
-      {
-        title: 'Scheduled Maintenance: Real-Time Market Data Stream Upgrade',
-        slug: 'scheduled-maintenance-real-time-market-data-stream-upgrade',
-        message:
-          'PureBullion infrastructure will undergo scheduled socket synchronization this weekend. All open alerts and signal tracking will remain active.',
-        type: 'maintenance',
-        targetTiers: ['all'],
-        priority: 'medium',
-        isPublished: true,
-        author: 'PureBullion DevOps',
-        publishedAt: new Date(Date.now() - 2 * 86400000),
-      },
-    ]);
-  }
 }
-

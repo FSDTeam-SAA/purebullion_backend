@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { SignalsService } from './signals.service';
-import { CreateSignalDto, UpdateSignalDto, GetSignalsQueryDto } from './dto/signal.dto';
+import { CreateSignalDto, UpdateSignalDto, GetSignalsQueryDto, GetSignalPeriodDto } from './dto/signal.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -24,11 +24,11 @@ import type { UserDocument } from '../auth/schemas/user.schema';
 export class SignalsController {
   constructor(private readonly signalsService: SignalsService) {}
 
-  // ─── Stats (Top counters: New 2 | Open 5 | Closed 143) ───────
+  // ─── Stats (tab counters: New | Open | Closed, plus the track record) ───
   @Public()
   @Get('stats')
-  getStats() {
-    return this.signalsService.getStats();
+  getStats(@Query() query: GetSignalPeriodDto) {
+    return this.signalsService.getStats(query.period);
   }
 
   // ─── List All Signals (User + Admin with filters) ───────────
@@ -43,13 +43,6 @@ export class SignalsController {
   @Get(':id')
   getSignalById(@Param('id') id: string) {
     return this.signalsService.getSignalById(id);
-  }
-
-  // ─── Admin / Dev: Seed Default Platform Signals ──────────────
-  @Post('seed')
-  @Public()
-  seedSignals() {
-    return this.signalsService.seedDefaultSignals();
   }
 
   // ─── Admin: Create Signal ─────────────────────────────────────

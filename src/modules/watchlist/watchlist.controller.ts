@@ -18,7 +18,6 @@ import {
 } from './dto/watchlist.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { Public } from '../../common/decorators/public.decorator';
 import type { UserDocument } from '../auth/schemas/user.schema';
 
 @Controller('watchlist')
@@ -27,28 +26,24 @@ export class WatchlistController {
   constructor(private readonly watchlistService: WatchlistService) {}
 
   // ─── 1. Header Stats (Screenshot 1: Tickers tracked, Open signals, Up today, Average move) ──
-  @Public()
   @Get('stats')
   getStats(@CurrentUser() user?: UserDocument) {
     return this.watchlistService.getStats(user?._id);
   }
 
-  // ─── 2. Suggestions from Scanner Matches (Screenshot 2 Modal: AVGO, UNH, CAT, LLY) ──
-  @Public()
+  // ─── 2. Suggestions from Scanner Matches (add-ticker modal) ──
   @Get('suggestions')
   getSuggestions(@CurrentUser() user?: UserDocument) {
     return this.watchlistService.getSuggestions(user?._id);
   }
 
   // ─── 3. Search Covered Universe (Screenshot 2 Modal Search Bar) ─────────────────────
-  @Public()
   @Get('search')
-  searchUniverse(@Query() dto: SearchUniverseQueryDto) {
-    return this.watchlistService.searchUniverse(dto);
+  searchUniverse(@Query() dto: SearchUniverseQueryDto, @CurrentUser() user?: UserDocument) {
+    return this.watchlistService.searchUniverse(dto, user?._id);
   }
 
   // ─── 4. Export Watchlist Data (Screenshot 1 "Export" Button) ────────────────────────
-  @Public()
   @Get('export')
   async exportWatchlist(
     @Query('format') format = 'json',
@@ -71,7 +66,6 @@ export class WatchlistController {
   }
 
   // ─── 5. List Watchlist Items (Screenshot 1 Table with tabs & search) ────────────────
-  @Public()
   @Get()
   getWatchlist(
     @CurrentUser() user?: UserDocument,
@@ -81,7 +75,6 @@ export class WatchlistController {
   }
 
   // ─── 6. Add Ticker to Watchlist (Screenshot 2 Modal "+ Add" button) ────────────────
-  @Public()
   @Post()
   addTicker(
     @Body() dto: AddWatchlistDto,
@@ -91,7 +84,6 @@ export class WatchlistController {
   }
 
   // ─── 7. Remove Ticker from Watchlist (Delete action) ───────────────────────────────
-  @Public()
   @Delete(':symbol')
   removeTicker(
     @Param('symbol') symbol: string,

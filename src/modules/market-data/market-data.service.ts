@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { SECTOR_ETFS } from '../ai-data/ai-data.constants';
+import { MARKET_UNIVERSE } from './market-universe';
 
 interface CacheEntry<T> {
   data: T;
@@ -45,11 +47,22 @@ const FALLBACK_QUOTES: Record<string, FallbackQuoteSeed> = {
   XLF: { name: 'Financial Select Sector SPDR ETF', exchange: 'NYSE', price: 57.16, change: 0.65, pct: 1.15, volume: 21859000, avgVolume: 46089950, high52: 60.04, low52: 47.67 },
 };
 
+// Law-firm class-action / investor-solicitation spam that Twelve Data's press-release feed carries.
+const NEWS_SPAM =
+  /class action|securities fraud|lead plaintiff|shareholder notice|investors? (?:who|with|should know)|law offices?|investigation|losses|attorneys?|lawsuit|deadline|rosen|pomerantz|levi & korsinsky|bragar|faruqi|hagens|gross law|schall|kessler|bronstein|johnson fistel|robbins|investor (?:action|alert)|encourages? investors|\bpllc\b|law firm|class period|shareholder (?:alert|rights)|securities litigation|recover.{0,20}losses/i;
+// "LOS ANGELES , Nov. 30, 2026 /PRNewswire/ -- " style prefix on wire stories.
+const NEWS_DATELINE =
+  /^[A-Z][A-Za-z .,'&-]{2,45}?,?\s*[A-Z][a-z]{2,8}\.?\s+\d{1,2},?\s*\d{4}\s*(?:\/[^/]{1,40}\/)?\s*[-–—]{1,3}\s*/;
+
 @Injectable()
 export class MarketDataService {
   private readonly logger = new Logger(MarketDataService.name);
   private readonly cache = new Map<string, CacheEntry<any>>();
   private readonly lastKnownQuotes = new Map<string, any>();
+  private lastUniverse: any[] = [];
+  private lastUniverseAt = 0;
+  private lastBreadth: any = null;
+  private lastSectors: any = null;
 
   private readonly baseUrl: string;
   private readonly apiKey: string;
@@ -105,7 +118,7 @@ export class MarketDataService {
     url.searchParams.set('apikey', this.apiKey);
     Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
 
-    this.logger.debug(`Fetching: ${url.toString()}`);
+    this.logger.debug(`Fetching: ${url.toString().replace(/apikey=[^&]+/, 'apikey=***')}`);
 
     try {
       const res = await fetch(url.toString());
@@ -139,68 +152,50 @@ export class MarketDataService {
       country: 'United States',
     });
 
-    // Last-known prices (2026-11-27) — updated from live API
-    const fallbackPrices: Record<string, { price: number; change: number; pct: number }> = {
-      SPY: { price: 728.32, change: 11.62, pct: 1.62 },
-      QQQ: { price: 650.99, change: 17.06, pct: 2.69 },
-      DIA: { price: 507.60, change: 6.33, pct: 1.26 },
-      IWM: { price: 273.79, change: 4.92, pct: 1.83 },
-      VXX: { price: 22.40, change: -1.93, pct: -7.93 },
-      TLT: { price: 81.27, change: -0.97, pct: -1.18 },
-    };
-
-    const normalised = this.INDICES.map((idx) => {
+    const normalised = this.INDICES.flatMap((idx) => {
       const raw = Array.isArray(data)
         ? data.find((d: any) => d.symbol === idx.symbol)
         : data?.[idx.symbol] ?? (data?.symbol === idx.symbol ? data : null);
 
       const lastKnown = this.lastKnownQuotes.get(idx.symbol);
-      const seed = FALLBACK_QUOTES[idx.symbol] || {
-        name: idx.label,
-        exchange: 'NYSE',
-        price: 100,
-        change: 0,
-        pct: 0,
-        volume: 25000000,
-        avgVolume: 25000000,
-        high52: 110,
-        low52: 90,
-      };
-      const fbPrice = lastKnown?.price ?? seed.price;
-      const fbChange = lastKnown?.change ?? seed.change;
-      const fbPct = lastKnown?.percentChange ?? seed.pct;
+      const live = raw?.symbol && Number.isFinite(parseFloat(raw.close ?? raw.price));
+      // Only real Twelve Data values: live now, or the last live value seen (flagged stale).
+      if (!live && !lastKnown) return [];
 
+      const src = live ? raw : null;
+      const price = parseFloat(src?.close ?? src?.price ?? lastKnown.price);
       const entry = {
         symbol: idx.symbol,
         label: idx.label,
-        name: raw?.name ?? lastKnown?.name ?? seed.name,
-        price: parseFloat(raw?.close ?? raw?.price ?? fbPrice),
-        open: parseFloat(raw?.open ?? lastKnown?.open ?? fbPrice),
-        high: parseFloat(raw?.high ?? lastKnown?.high ?? fbPrice * 1.01),
-        low: parseFloat(raw?.low ?? lastKnown?.low ?? fbPrice * 0.99),
-        change: parseFloat(raw?.change ?? fbChange),
-        percentChange: parseFloat(raw?.percent_change ?? fbPct),
-        previousClose: parseFloat(raw?.previous_close ?? lastKnown?.previousClose ?? fbPrice - fbChange),
-        volume: parseInt(raw?.volume ?? String(lastKnown?.volume ?? seed.volume), 10),
-        isMarketOpen: raw?.is_market_open ?? false,
-        timestamp: raw?.timestamp ?? lastKnown?.timestamp ?? Math.floor(Date.now() / 1000),
+        name: src?.name ?? lastKnown?.name ?? idx.label,
+        price,
+        open: parseFloat(src?.open ?? lastKnown?.open ?? price),
+        high: parseFloat(src?.high ?? lastKnown?.high ?? price),
+        low: parseFloat(src?.low ?? lastKnown?.low ?? price),
+        change: parseFloat(src?.change ?? lastKnown?.change ?? 0),
+        percentChange: parseFloat(src?.percent_change ?? lastKnown?.percentChange ?? 0),
+        previousClose: parseFloat(src?.previous_close ?? lastKnown?.previousClose ?? price),
+        volume: parseInt(src?.volume ?? String(lastKnown?.volume ?? 0), 10),
+        isMarketOpen: src?.is_market_open ?? false,
+        timestamp: src?.timestamp ?? lastKnown?.timestamp ?? Math.floor(Date.now() / 1000),
+        stale: !live,
       };
 
-      if (raw?.symbol && Number.isFinite(entry.price) && entry.price > 0) {
+      if (live && Number.isFinite(entry.price) && entry.price > 0) {
         this.lastKnownQuotes.set(idx.symbol, {
           ...lastKnown,
           ...entry,
-          avgVolume: parseInt(raw.average_volume ?? String(seed.avgVolume), 10),
-          fiftyTwoWeekHigh: parseFloat(raw.fifty_two_week?.high ?? String(seed.high52)),
-          fiftyTwoWeekLow: parseFloat(raw.fifty_two_week?.low ?? String(seed.low52)),
+          avgVolume: parseInt(raw.average_volume ?? '0', 10),
+          fiftyTwoWeekHigh: parseFloat(raw.fifty_two_week?.high ?? '0'),
+          fiftyTwoWeekLow: parseFloat(raw.fifty_two_week?.low ?? '0'),
         });
       }
 
-      return entry;
+      return [entry];
     });
 
     const result = { message: 'Indices fetched successfully', data: normalised };
-    this.setCache(cacheKey, result, 300); // 5-minute cache
+    this.setCache(cacheKey, result, normalised.length && normalised.every((n) => !n.stale) ? 60 : 10);
     return result;
   }
 
@@ -218,6 +213,291 @@ export class MarketDataService {
         low52: 110.0,
       }
     );
+  }
+
+  // ─── Market Breadth & Sectors (computed from live Twelve Data quotes) ───
+
+  private async batchQuotes(symbols: string[]): Promise<any[]> {
+    const chunks: string[][] = [];
+    for (let i = 0; i < symbols.length; i += 100) chunks.push(symbols.slice(i, i + 100));
+    const parts = await Promise.all(
+      chunks.map(async (chunk) => {
+        const raw = await this.fetchTD<any>('/quote', { symbol: chunk.join(',') });
+        if (!raw) return [];
+        if (Array.isArray(raw)) return raw.filter((q) => q?.symbol);
+        if (raw.symbol) return [raw];
+        return Object.values(raw).filter((q: any) => q?.symbol && q?.percent_change !== undefined);
+      }),
+    );
+    return parts.flat();
+  }
+
+  private breadthUniverse(): string[] {
+    const configured = (process.env.MARKET_BREADTH_UNIVERSE || '')
+      .split(',')
+      .map((t) => t.trim().toUpperCase())
+      .filter((t) => /^[A-Z][A-Z.-]{0,9}$/.test(t));
+    return configured.length ? [...new Set(configured)] : MARKET_UNIVERSE;
+  }
+
+  /** Live quotes of the whole scanner universe (US exchanges, USD only). */
+  async getUniverseQuotes(force = false): Promise<any[]> {
+    return this.universeQuotes(force);
+  }
+
+  /**
+   * Daily OHLCV history (oldest -> newest) for many symbols, fetched in batches of 100 and
+   * cached for 1 hour per symbol. Symbols with no usable US/USD history are omitted.
+   */
+  async getDailySeries(rawSymbols: string[], bars = 70): Promise<Map<string, any[]>> {
+    const symbols = [...new Set(rawSymbols.map((x) => this.cleanSymbol(x, '')).filter(Boolean))];
+    const out = new Map<string, any[]>();
+    const missing: string[] = [];
+    for (const sym of symbols) {
+      const hit = this.getCache<any[]>(`daily:${bars}:${sym}`);
+      if (hit) out.set(sym, hit);
+      else missing.push(sym);
+    }
+    const US_EXCHANGES = ['NASDAQ', 'NYSE', 'NYSE ARCA', 'NYSE AMERICAN', 'AMEX', 'BATS', 'CBOE'];
+    const chunks: string[][] = [];
+    for (let i = 0; i < missing.length; i += 100) chunks.push(missing.slice(i, i + 100));
+    const results = await Promise.all(
+      chunks.map((chunk) =>
+        this.fetchTD<any>('/time_series', {
+          symbol: chunk.join(','),
+          interval: '1day',
+          outputsize: String(bars),
+        }),
+      ),
+    );
+    for (const raw of results) {
+      if (!raw) continue;
+      const entries: [string, any][] = raw.values && raw.meta ? [[raw.meta.symbol, raw]] : Object.entries(raw);
+      for (const [sym, v] of entries) {
+        if (!v?.values || !Array.isArray(v.values) || v.meta?.currency !== 'USD') continue;
+        if (!US_EXCHANGES.includes(String(v.meta?.exchange).toUpperCase())) continue;
+        const candles = v.values
+          .map((c: any) => ({
+            datetime: c.datetime,
+            open: parseFloat(c.open),
+            high: parseFloat(c.high),
+            low: parseFloat(c.low),
+            close: parseFloat(c.close),
+            volume: parseInt(c.volume ?? '0', 10),
+          }))
+          .filter((c: any) => Number.isFinite(c.close))
+          .reverse(); // API is newest-first
+        if (candles.length < 30) continue;
+        this.setCache(`daily:${bars}:${sym}`, candles, 3600);
+        out.set(sym, candles);
+      }
+    }
+    return out;
+  }
+
+  /** Search US-listed stocks/ETFs by ticker or company name (Twelve Data /symbol_search), cached 10 min. */
+  async searchSymbols(rawQuery: string): Promise<{ symbol: string; name: string; exchange: string; type: string }[]> {
+    const q = rawQuery.trim().slice(0, 40);
+    if (!q) return [];
+    const cacheKey = `symsearch:${q.toLowerCase()}`;
+    const cached = this.getCache<any[]>(cacheKey);
+    if (cached) return cached;
+    const raw = await this.fetchTD<any>('/symbol_search', { symbol: q, outputsize: '30' });
+    const US_EXCHANGES = ['NASDAQ', 'NYSE', 'NYSE ARCA', 'NYSE AMERICAN', 'AMEX', 'BATS', 'CBOE'];
+    const seen = new Set<string>();
+    const out: { symbol: string; name: string; exchange: string; type: string }[] = [];
+    for (const x of raw?.data ?? []) {
+      if (x.country !== 'United States' || !US_EXCHANGES.includes(String(x.exchange).toUpperCase())) continue;
+      if (seen.has(x.symbol)) continue;
+      seen.add(x.symbol);
+      out.push({ symbol: x.symbol, name: x.instrument_name, exchange: x.exchange, type: x.instrument_type });
+    }
+    this.setCache(cacheKey, out, raw ? 600 : 15);
+    return out;
+  }
+
+  /**
+   * Stocks that have moved most like `symbol` over the last ~60 sessions (correlation of daily
+   * returns across the scanner universe), with their live price. Cached 1 hour per symbol.
+   */
+  async getRelatedStocks(rawSymbol: string, limit = 4): Promise<any[]> {
+    const symbol = this.cleanSymbol(rawSymbol, '');
+    if (!symbol) return [];
+    const cacheKey = `related:${symbol}:${limit}`;
+    const cached = this.getCache<any[]>(cacheKey);
+    if (cached) return cached;
+
+    const universe = await this.universeQuotes();
+    const series = await this.getDailySeries([symbol, ...universe.map((q) => q.symbol)]);
+    const base = series.get(symbol);
+    if (!base || base.length < 40) return [];
+
+    const returnsByDate = (candles: any[]) => {
+      const m = new Map<string, number>();
+      for (let i = 1; i < candles.length; i++) m.set(candles[i].datetime, candles[i].close / candles[i - 1].close - 1);
+      return m;
+    };
+    const baseRet = returnsByDate(base);
+    const corr = (a: number[], b: number[]) => {
+      const n = a.length;
+      const ma = a.reduce((x, y) => x + y, 0) / n;
+      const mb = b.reduce((x, y) => x + y, 0) / n;
+      let num = 0, da = 0, db = 0;
+      for (let i = 0; i < n; i++) {
+        num += (a[i] - ma) * (b[i] - mb);
+        da += (a[i] - ma) ** 2;
+        db += (b[i] - mb) ** 2;
+      }
+      return da && db ? num / Math.sqrt(da * db) : 0;
+    };
+
+    const scored: { q: any; r: number }[] = [];
+    for (const q of universe) {
+      if (q.symbol === symbol || q.symbol.includes('.')) continue;
+      const other = series.get(q.symbol);
+      if (!other) continue;
+      const otherRet = returnsByDate(other);
+      const a: number[] = [], b: number[] = [];
+      for (const [d, v] of baseRet) {
+        const w = otherRet.get(d);
+        if (w !== undefined) { a.push(v); b.push(w); }
+      }
+      if (a.length >= 40) scored.push({ q, r: corr(a, b) });
+    }
+    scored.sort((x, y) => y.r - x.r);
+
+    const result = scored.slice(0, limit).map(({ q, r }) => ({
+      symbol: q.symbol,
+      name: q.name ?? q.symbol,
+      price: parseFloat(q.close ?? q.price),
+      change: parseFloat(q.change),
+      percentChange: parseFloat(q.percent_change),
+      correlation: parseFloat(r.toFixed(2)),
+    }));
+    this.setCache(cacheKey, result, result.length ? 3600 : 60);
+    return result;
+  }
+
+  /** Number of securities currently monitored with live quotes (breadth/movers universe). */
+  async getUniverseSize(): Promise<number> {
+    return (await this.universeQuotes()).length;
+  }
+
+  /**
+   * Live quotes for a set of symbols in one batched request (cached 60s per symbol).
+   * Symbols without a live US quote are simply absent from the result — nothing is invented.
+   */
+  async getBatchQuotes(rawSymbols: string[]): Promise<Map<string, any>> {
+    const symbols = [...new Set(rawSymbols.map((s) => this.cleanSymbol(s, '')).filter(Boolean))];
+    const out = new Map<string, any>();
+    const missing: string[] = [];
+    for (const s of symbols) {
+      const hit = this.getCache<any>(`bq:${s}`);
+      if (hit) out.set(s, hit);
+      else missing.push(s);
+    }
+    if (missing.length) {
+      const US_EXCHANGES = ['NASDAQ', 'NYSE', 'NYSE ARCA', 'NYSE AMERICAN', 'AMEX', 'BATS', 'CBOE'];
+      const quotes = (await this.batchQuotes(missing)).filter(
+        (q) => q.currency === 'USD' && US_EXCHANGES.includes(String(q.exchange).toUpperCase()),
+      );
+      for (const q of quotes) {
+        const price = parseFloat(q.close ?? q.price);
+        if (!Number.isFinite(price)) continue;
+        const entry = {
+          symbol: q.symbol,
+          name: q.name,
+          price,
+          change: parseFloat(q.change),
+          percentChange: parseFloat(q.percent_change),
+          volume: parseInt(q.volume ?? '0', 10),
+          avgVolume: parseInt(q.average_volume ?? '0', 10),
+          // Twelve Data's `timestamp` is the session open; `last_quote_at` is the last trade.
+          timestamp: Number(q.last_quote_at) || Number(q.timestamp) || null,
+        };
+        this.setCache(`bq:${q.symbol}`, entry, 60);
+        out.set(q.symbol, entry);
+      }
+    }
+    return out;
+  }
+
+  async getBreadth() {
+    const cacheKey = 'market:breadth';
+    const cached = this.getCache<any>(cacheKey);
+    if (cached) return cached;
+
+    const universe = this.breadthUniverse();
+    const quotes = await this.universeQuotes();
+    let advancing = 0;
+    let declining = 0;
+    let unchanged = 0;
+    let newest = 0;
+    for (const q of quotes) {
+      const pct = parseFloat(q.percent_change);
+      if (!Number.isFinite(pct)) continue;
+      if (pct > 0) advancing++;
+      else if (pct < 0) declining++;
+      else unchanged++;
+      newest = Math.max(newest, Number(q.timestamp) || 0);
+    }
+    const total = advancing + declining + unchanged;
+
+    if (total === 0) {
+      const last = this.lastBreadth;
+      return last
+        ? { ...last, stale: true }
+        : { message: 'Breadth data unavailable', data: null, stale: true };
+    }
+
+    const result = {
+      message: 'Market breadth fetched successfully',
+      data: {
+        advancing,
+        declining,
+        unchanged,
+        total,
+        universeSize: universe.length,
+        universe: `${total} liquid US large & mid-cap stocks`,
+      },
+      asOf: new Date((newest || Date.now() / 1000) * 1000).toISOString(),
+      stale: false,
+    };
+    this.lastBreadth = result;
+    this.setCache(cacheKey, result, 60);
+    return result;
+  }
+
+  async getSectors() {
+    const cacheKey = 'market:sectors';
+    const cached = this.getCache<any>(cacheKey);
+    if (cached) return cached;
+
+    const quotes = await this.batchQuotes(SECTOR_ETFS.map((s) => s.symbol));
+    const sectors = SECTOR_ETFS.flatMap(({ symbol, sectorName }) => {
+      const q = quotes.find((x) => x.symbol === symbol);
+      const pct = parseFloat(q?.percent_change);
+      if (!q || !Number.isFinite(pct)) return [];
+      const price = parseFloat(q.close ?? q.price);
+      return [{ symbol, name: sectorName, price: Number.isFinite(price) ? price : null, percentChange: pct }];
+    }).sort((a, b) => b.percentChange - a.percentChange);
+
+    if (sectors.length === 0) {
+      return this.lastSectors
+        ? { ...this.lastSectors, stale: true }
+        : { message: 'Sector data unavailable', data: [], stale: true };
+    }
+
+    const newest = Math.max(0, ...quotes.map((q) => Number(q.timestamp) || 0));
+    const result = {
+      message: 'Sector performance fetched successfully',
+      data: sectors,
+      asOf: new Date((newest || Date.now() / 1000) * 1000).toISOString(),
+      stale: false,
+    };
+    this.lastSectors = result;
+    this.setCache(cacheKey, result, 60);
+    return result;
   }
 
   // ─── OHLCV Chart Data ────────────────────────────────────────
@@ -246,31 +526,8 @@ export class MarketDataService {
         close: parseFloat(v.close),
         volume: parseInt(v.volume ?? '0', 10),
       }));
-    } else {
-      // Fallback synthetic candles anchored to last known live price or current snapshot
-      const lastKnown = this.lastKnownQuotes.get(symbol);
-      const basePrice = lastKnown?.price ?? this.getFallbackQuoteSeed(symbol).price;
-      const days = parseInt(outputsize, 10) || 60;
-      let curr = basePrice;
-      const now = new Date();
-
-      for (let i = days; i >= 0; i--) {
-        const d = new Date(now.getTime() - i * 86400000);
-        const delta = (Math.random() - 0.48) * (basePrice * 0.02);
-        const open = curr;
-        curr = parseFloat((curr + delta).toFixed(2));
-        const high = parseFloat((Math.max(open, curr) + Math.random() * (basePrice * 0.01)).toFixed(2));
-        const low = parseFloat((Math.min(open, curr) - Math.random() * (basePrice * 0.01)).toFixed(2));
-        candles.push({
-          datetime: d.toISOString().split('T')[0],
-          open,
-          high,
-          low,
-          close: curr,
-          volume: Math.floor(20000000 + Math.random() * 20000000),
-        });
-      }
     }
+    // No live series from Twelve Data: return no candles (never fabricate data).
 
     const result = {
       message: 'Chart data fetched successfully',
@@ -282,142 +539,116 @@ export class MarketDataService {
       },
     };
 
-    const ttl = interval.includes('min') || interval === '1h' ? 300 : 900;
+    const ttl = candles.length === 0 ? 10 : interval.includes('min') || interval === '1h' ? 60 : 300;
     this.setCache(cacheKey, result, ttl);
     return result;
   }
 
   // ─── Market Movers (Gainers / Losers / Most Active) ──────────
-  // Uses Twelve Data /market_movers/stocks (available on Venture plan).
-  // Falls back to a curated static snapshot only if the API call fails.
+  // Live Twelve Data only. Gainers/losers come from /market_movers/stocks filtered to
+  // real, liquid exchange-listed stocks (no rights/warrants/penny stocks). Most Active is
+  // ranked by volume across the S&P 100 universe (one batched /quote call).
+
+  private mapMover(item: any) {
+    return {
+      symbol: item.symbol,
+      name: item.name ?? item.symbol,
+      price: parseFloat(item.last ?? item.close ?? item.price ?? '0'),
+      change: parseFloat(item.change ?? '0'),
+      percentChange: parseFloat(item.percent_change ?? '0'),
+      volume: parseInt(item.volume ?? '0', 10),
+    };
+  }
+
+  private async universeQuotes(force = false): Promise<any[]> {
+    const cacheKey = 'market:universe-quotes';
+    // `force` (the scanner's Run scan button) refreshes live quotes, but at most every 30s so
+    // repeated clicks cannot exhaust the Twelve Data per-minute credit limit.
+    if (force && Date.now() - this.lastUniverseAt > 30_000) this.cache.delete(cacheKey);
+    const cached = this.getCache<any[]>(cacheKey);
+    if (cached) return cached;
+    // Ambiguous tickers can resolve to foreign listings (e.g. CTRA -> Ciputra, Indonesia, IDR),
+    // so keep only USD quotes from US exchanges.
+    const US_EXCHANGES = ['NASDAQ', 'NYSE', 'NYSE ARCA', 'NYSE AMERICAN', 'AMEX', 'BATS', 'CBOE'];
+    const quotes = (await this.batchQuotes(this.breadthUniverse())).filter(
+      (q) => q.currency === 'USD' && US_EXCHANGES.includes(String(q.exchange).toUpperCase()),
+    );
+    if (quotes.length) {
+      this.lastUniverse = quotes;
+      this.lastUniverseAt = Date.now();
+      this.setCache(cacheKey, quotes, 180);
+      return quotes;
+    }
+    // Rate-limited or API down: serve the last real snapshot instead of an empty panel.
+    return this.lastUniverse;
+  }
 
   async getMovers(direction: 'gainers' | 'losers' | 'volume') {
     const cacheKey = `movers:${direction}`;
     const cached = this.getCache<any>(cacheKey);
     if (cached) return cached;
 
-    let movers: any[] = [];
+    const MIN_PRICE = 5;
+    const MIN_VOLUME = 500_000;
+    const JUNK = /\b(rights?|warrants?|units?|acquisition|spac)\b/i;
 
-    if (direction === 'volume') {
-      // Twelve Data /market_movers/stocks only supports direction=gainers|losers.
-      // For most-active by volume, merge top gainers/losers with high-volume US megacaps and sort by volume.
-      const liquidSymbols = ['NVDA', 'TSLA', 'AAPL', 'AMD', 'AMZN', 'MSFT', 'META', 'PLTR', 'SPY', 'QQQ'];
-      const [gainersRes, losersRes, quotesRes] = await Promise.allSettled([
-        this.fetchTD<any>('/market_movers/stocks', {
-          direction: 'gainers',
-          outputsize: '20',
-          country: 'United States',
-        }),
-        this.fetchTD<any>('/market_movers/stocks', {
-          direction: 'losers',
-          outputsize: '20',
-          country: 'United States',
-        }),
-        this.fetchTD<any>('/quote', { symbol: liquidSymbols.join(',') }),
-      ]);
+    // 1) Live quotes of the curated liquid-stock universe (regular-session data).
+    const bySymbol = new Map<string, any>();
+    for (const q of await this.universeQuotes()) bySymbol.set(q.symbol, this.mapMover(q));
 
-      const bySymbol = new Map<string, any>();
-
-      const addMoverItems = (res: PromiseSettledResult<any>) => {
-        if (res.status !== 'fulfilled' || !Array.isArray(res.value?.values)) return;
-        for (const item of res.value.values) {
-          if (!item?.symbol) continue;
-          const mapped = {
-            symbol: item.symbol,
-            name: item.name ?? item.symbol,
-            price: parseFloat(item.last ?? item.close ?? '0'),
-            change: parseFloat(item.change ?? '0'),
-            percentChange: parseFloat(item.percent_change ?? '0'),
-            volume: parseInt(item.volume ?? '0', 10),
-          };
-          const prev = bySymbol.get(item.symbol);
-          if (!prev || mapped.volume > prev.volume) {
-            bySymbol.set(item.symbol, mapped);
-          }
-        }
-      };
-
-      addMoverItems(gainersRes);
-      addMoverItems(losersRes);
-
-      if (quotesRes.status === 'fulfilled' && quotesRes.value) {
-        const qData = quotesRes.value;
-        for (const sym of liquidSymbols) {
-          const item = Array.isArray(qData)
-            ? qData.find((d: any) => d?.symbol === sym)
-            : qData?.[sym] ?? (qData?.symbol === sym ? qData : null);
-          if (!item?.symbol) continue;
-          const mapped = {
-            symbol: item.symbol,
-            name: item.name ?? item.symbol,
-            price: parseFloat(item.close ?? item.price ?? '0'),
-            change: parseFloat(item.change ?? '0'),
-            percentChange: parseFloat(item.percent_change ?? '0'),
-            volume: parseInt(item.volume ?? '0', 10),
-          };
-          const prev = bySymbol.get(item.symbol);
-          if (!prev || mapped.volume > prev.volume) {
-            bySymbol.set(item.symbol, mapped);
-          }
-        }
-      }
-
-      if (bySymbol.size > 0) {
-        movers = [...bySymbol.values()].sort((a, b) => b.volume - a.volume);
-      }
-    } else {
-      const raw = await this.fetchTD<any>('/market_movers/stocks', {
-        direction,
-        outputsize: '8',
-        country: 'United States',
-      });
-
-      if (raw?.values && Array.isArray(raw.values) && raw.values.length > 0) {
-        movers = raw.values.map((item: any) => ({
-          symbol: item.symbol,
-          name: item.name ?? item.symbol,
-          price: parseFloat(item.last ?? item.close ?? '0'),
-          change: parseFloat(item.change ?? '0'),
-          percentChange: parseFloat(item.percent_change ?? '0'),
-          volume: parseInt(item.volume ?? '0', 10),
-        }));
+    // 2) Add large unusual movers outside the universe (e.g. a biotech up 90% on news).
+    //    Strict liquidity filter so penny stocks never get in.
+    const moverDirs = direction === 'volume' ? (['gainers', 'losers'] as const) : ([direction] as const);
+    const extras = await Promise.all(
+      moverDirs.map((d) =>
+        this.fetchTD<any>('/market_movers/stocks', { direction: d, outputsize: '50', country: 'United States' }),
+      ),
+    );
+    for (const raw of extras) {
+      for (const i of raw?.values ?? []) {
+        if (!['NASDAQ', 'NYSE', 'NYSE ARCA', 'AMEX'].includes(String(i.exchange).toUpperCase())) continue;
+        const m = this.mapMover(i);
+        if (m.price * m.volume < 100_000_000 || JUNK.test(m.name)) continue;
+        if (!bySymbol.has(m.symbol)) bySymbol.set(m.symbol, m);
       }
     }
 
-    if (movers.length === 0) {
-      // Fallback: static curated snapshot derived from FALLBACK_QUOTES if API unavailable
-      this.logger.warn('Market movers API unavailable — using static fallback');
-      const moverSymbols = ['NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'META', 'AMD', 'PLTR'];
-      const fallback = moverSymbols.map((sym) => {
-        const q = this.lastKnownQuotes.get(sym) ?? this.getFallbackQuoteSeed(sym);
-        return {
-          symbol: sym,
-          name: q.name,
-          price: q.price,
-          change: q.change,
-          percentChange: q.percentChange ?? q.pct,
-          volume: q.volume,
-        };
-      });
-      if (direction === 'gainers') {
-        fallback.sort((a, b) => b.percentChange - a.percentChange);
-      } else if (direction === 'losers') {
-        fallback.sort((a, b) => a.percentChange - b.percentChange);
-      } else {
-        fallback.sort((a, b) => b.volume - a.volume);
-      }
-      movers = fallback;
+    const pool = [...bySymbol.values()].filter(
+      (m) => Number.isFinite(m.price) && Number.isFinite(m.percentChange) && m.volume > 0,
+    );
+    let movers: any[];
+    if (direction === 'volume') {
+      movers = pool.sort((a, b) => b.volume - a.volume);
+    } else {
+      const eligible = pool.filter((m) => m.price >= MIN_PRICE && m.volume >= MIN_VOLUME);
+      movers =
+        direction === 'gainers'
+          ? eligible.filter((m) => m.percentChange > 0).sort((a, b) => b.percentChange - a.percentChange)
+          : eligible.filter((m) => m.percentChange < 0).sort((a, b) => a.percentChange - b.percentChange);
     }
 
     const result = {
       message: `${direction} fetched successfully`,
       data: movers.slice(0, 8),
+      source: `twelvedata (regular session, ${pool.length} US stocks ranked)`,
     };
-    this.setCache(cacheKey, result, 300); // 5-min cache (movers change frequently)
+    this.setCache(cacheKey, result, movers.length ? 120 : 10);
     return result;
   }
 
-  // ─── Upcoming / Recent Earnings ──────────────────────────────
+  // ─── Earnings ─────────────────────────────────────────────────
+  // "Upcoming" = companies scheduled to report in the next 30 days (Twelve Data
+  // /earnings_calendar). time: "Pre Market" = before the US open, "After Hours" = after the
+  // close. When the calendar has no US listings, show the most recent reported results of
+  // major companies (status: 'reported') rather than inventing dates.
+
+  private earningsTime(t?: string) {
+    const v = String(t ?? '').toLowerCase();
+    if (v.includes('pre')) return 'Before market open';
+    if (v.includes('after')) return 'After market close';
+    if (v.includes('during')) return 'During market hours';
+    return 'Time not announced';
+  }
 
   async getEarnings(rawSymbol?: string, outputsize = '20') {
     const symbol = rawSymbol ? this.cleanSymbol(rawSymbol, '') : '';
@@ -425,37 +656,78 @@ export class MarketDataService {
     const cached = this.getCache<any>(cacheKey);
     if (cached) return cached;
 
+    const today = new Date().toISOString().slice(0, 10);
     let earnings: any[] = [];
+    let kind: 'upcoming' | 'reported' = 'upcoming';
 
     if (symbol) {
       const raw = await this.fetchTD<any>('/earnings', { symbol, outputsize });
-      if (raw?.earnings && Array.isArray(raw.earnings)) {
+      if (Array.isArray(raw?.earnings)) {
         earnings = raw.earnings.map((e: any) => ({
           symbol: e.symbol || symbol,
+          company: raw.meta?.name ?? symbol,
           date: e.date,
-          time: e.time ?? 'After Market Close',
-          epsEstimate: e.eps_estimate,
-          epsActual: e.eps_actual,
-          revenueEstimate: e.revenue_estimate,
-          fiscalDateEnding: e.fiscal_date_ending,
+          time: this.earningsTime(e.time),
+          epsEstimate: e.eps_estimate ?? null,
+          epsActual: e.eps_actual ?? null,
+          status: e.date >= today && e.eps_actual == null ? 'upcoming' : 'reported',
         }));
+      }
+    } else {
+      const end = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+      const cal = await this.fetchTD<any>('/earnings_calendar', { start_date: today, end_date: end });
+      const days = cal?.earnings && typeof cal.earnings === 'object' ? cal.earnings : {};
+      const rows = Object.entries<any[]>(days).flatMap(([date, list]) =>
+        (list ?? [])
+          .filter(
+            (x) =>
+              x.country === 'United States' &&
+              String(x.exchange).toUpperCase() !== 'OTC' &&
+              !/warrant|rights/i.test(x.name ?? ''),
+          )
+          .map((x) => ({
+            symbol: x.symbol,
+            company: x.name ?? x.symbol,
+            date,
+            time: this.earningsTime(x.time),
+            epsEstimate: x.eps_estimate ?? null,
+            epsActual: x.eps_actual ?? null,
+            status: 'upcoming',
+            otc: String(x.exchange).toUpperCase() === 'OTC',
+          })),
+      );
+      rows.sort((a, b) => Number(a.otc) - Number(b.otc) || a.date.localeCompare(b.date));
+      earnings = rows;
+
+      if (earnings.length < 5) {
+        // Most recent reported results of major companies (real data).
+        kind = earnings.length ? 'upcoming' : 'reported';
+        const majors = ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO'];
+        const results = await Promise.allSettled(
+          majors.map((m) => this.fetchTD<any>('/earnings', { symbol: m, outputsize: '1' })),
+        );
+        const reported: any[] = [];
+        results.forEach((r, i) => {
+          if (r.status !== 'fulfilled' || !Array.isArray(r.value?.earnings)) return;
+          const e = r.value.earnings[0];
+          if (!e) return;
+          reported.push({
+            symbol: majors[i],
+            company: r.value.meta?.name ?? majors[i],
+            date: e.date,
+            time: this.earningsTime(e.time),
+            epsEstimate: e.eps_estimate ?? null,
+            epsActual: e.eps_actual ?? null,
+            status: 'reported',
+          });
+        });
+        reported.sort((a, b) => b.date.localeCompare(a.date));
+        earnings = [...earnings, ...reported];
       }
     }
 
-    if (earnings.length === 0) {
-      // Upcoming earnings calendar fallback
-      earnings = [
-        { symbol: 'NVDA', company: 'NVIDIA Corp', date: '2026-11-20', time: 'After Market Close', epsEstimate: '0.74', epsActual: null },
-        { symbol: 'AAPL', company: 'Apple Inc', date: '2026-10-31', time: 'After Market Close', epsEstimate: '1.55', epsActual: null },
-        { symbol: 'MSFT', company: 'Microsoft Corp', date: '2026-10-24', time: 'After Market Close', epsEstimate: '3.10', epsActual: null },
-        { symbol: 'AMZN', company: 'Amazon.com Inc', date: '2026-10-26', time: 'After Market Close', epsEstimate: '1.14', epsActual: null },
-        { symbol: 'TSLA', company: 'Tesla Inc', date: '2026-10-18', time: 'After Market Close', epsEstimate: '0.60', epsActual: null },
-        { symbol: 'AMD', company: 'Advanced Micro Devices', date: '2026-10-29', time: 'After Market Close', epsEstimate: '0.92', epsActual: null },
-      ];
-    }
-
-    const result = { message: 'Earnings data fetched successfully', data: earnings };
-    this.setCache(cacheKey, result, 3600);
+    const result = { message: 'Earnings data fetched successfully', data: earnings, kind };
+    this.setCache(cacheKey, result, earnings.length ? 3600 : 30);
     return result;
   }
 
@@ -464,7 +736,7 @@ export class MarketDataService {
   // Falls back to a curated static feed only if the API call fails.
 
   // Strip HTML tags and decode basic entities for a clean summary
-  private stripHtml(html: string): string {
+  private stripHtml(html: string, max = 300): string {
     return html
       .replace(/<[^>]+>/g, ' ')
       .replace(/&amp;/g, '&')
@@ -475,7 +747,7 @@ export class MarketDataService {
       .replace(/&nbsp;/g, ' ')
       .replace(/\s{2,}/g, ' ')
       .trim()
-      .slice(0, 300);
+      .slice(0, max);
   }
 
   private extractPressReleaseUrl(body?: string): string | null {
@@ -492,10 +764,48 @@ export class MarketDataService {
       source: item.source ?? 'Press Release',
       url: item.url ?? this.extractPressReleaseUrl(item.body),
       publishedAt: item.datetime ?? new Date().toISOString(),
-      summary: item.body ? this.stripHtml(item.body) : (item.title ?? ''),
+      summary: item.body ? this.stripHtml(item.body).replace(NEWS_DATELINE, '') : (item.title ?? ''),
+      content: item.body ? this.stripHtml(item.body, 4000).replace(NEWS_DATELINE, '') : (item.title ?? ''),
       imageUrl: null,
       relatedSymbols: [sym],
     };
+  }
+
+  /**
+   * News feed across many tickers: live Twelve Data press releases, English only, spam removed,
+   * de-duplicated and newest first. Each ticker's raw response is cached for 15 minutes.
+   */
+  async getNewsFeed(rawSymbols: string[]): Promise<any[]> {
+    const symbols = [...new Set(rawSymbols.map((x) => this.cleanSymbol(x, '')).filter(Boolean))];
+    const perSymbol = await Promise.all(
+      symbols.map(async (sym) => {
+        const key = `prfeed:${sym}`;
+        const cached = this.getCache<any[]>(key);
+        if (cached) return { sym, items: cached };
+        const raw = await this.fetchTD<any>('/press_releases', { symbol: sym, outputsize: '10' });
+        const items = Array.isArray(raw?.press_releases) ? raw.press_releases : [];
+        this.setCache(key, items, raw ? 900 : 30);
+        return { sym, items };
+      }),
+    );
+
+    const byId = new Map<string, any>();
+    for (const { sym, items } of perSymbol) {
+      items.forEach((item: any, index: number) => {
+        if (item.language && !String(item.language).toLowerCase().startsWith('en')) return;
+        const mapped = this.mapPressRelease(item, sym, index);
+        if (NEWS_SPAM.test(mapped.title)) return;
+        const existing = byId.get(mapped.id);
+        if (existing) {
+          if (!existing.relatedSymbols.includes(sym)) existing.relatedSymbols.push(sym);
+        } else {
+          byId.set(mapped.id, mapped);
+        }
+      });
+    }
+    return [...byId.values()].sort(
+      (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
+    );
   }
 
   async getNews(rawSymbol?: string, limit = 20) {
@@ -505,8 +815,13 @@ export class MarketDataService {
     if (cached) return cached;
 
     // Twelve Data /press_releases requires a single symbol per request (comma-separated returns empty).
-    const targetSymbols = symbol ? [symbol] : ['NVDA', 'AAPL', 'MSFT', 'TSLA', 'AMZN'];
-    const perSymbolLimit = symbol ? Math.min(limit, 20) : Math.max(4, Math.ceil(limit / targetSymbols.length));
+    const targetSymbols = symbol ? [symbol] : ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL', 'JPM'];
+    // Fetch extra for a single symbol: non-English / spam items are filtered out afterwards.
+    // (Twelve Data /press_releases accepts at most outputsize=10.)
+    const perSymbolLimit = Math.min(
+      10,
+      symbol ? limit * 2 : Math.max(8, Math.ceil((limit * 3) / targetSymbols.length)),
+    );
 
     const responses = await Promise.allSettled(
       targetSymbols.map(async (sym) => ({
@@ -524,6 +839,7 @@ export class MarketDataService {
       const { sym, raw } = res.value;
       if (!Array.isArray(raw?.press_releases)) continue;
       raw.press_releases.forEach((item: any, index: number) => {
+        if (item.language && !String(item.language).toLowerCase().startsWith('en')) return; // English only (en, en-US…)
         const mapped = this.mapPressRelease(item, sym, index);
         const existing = byId.get(mapped.id);
         if (existing) {
@@ -536,60 +852,14 @@ export class MarketDataService {
       });
     }
 
-    let articles = [...byId.values()].sort(
+    // Drop law-firm class-action / investor-solicitation spam; keep real market commentary.
+    let articles = [...byId.values()].filter((a) => !NEWS_SPAM.test(a.title)).sort(
       (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
     );
 
-    if (articles.length === 0) {
-      // Fallback: static curated snapshot if API unavailable
-      this.logger.warn('News API unavailable — using static fallback');
-      articles = [
-        {
-          id: 'news-1',
-          title: 'Semiconductor Rally Extends as AI Hardware Demand Remains Strong',
-          source: 'Bloomberg Markets',
-          url: 'https://bloomberg.com/markets',
-          publishedAt: new Date(Date.now() - 25 * 60000).toISOString(),
-          summary: 'Major chipmakers advanced higher following strong enterprise hardware order updates across North American cloud providers.',
-          imageUrl: 'https://images.unsplash.com/photo-1618042164219-62c820f10723?w=600',
-          relatedSymbols: ['NVDA', 'AMD', 'AVGO', 'SMCI'],
-        },
-        {
-          id: 'news-2',
-          title: 'Federal Reserve Signals Measured Stance on Upcoming Interest Rate Decisions',
-          source: 'Reuters Financial',
-          url: 'https://reuters.com/markets',
-          publishedAt: new Date(Date.now() - 75 * 60000).toISOString(),
-          summary: 'Treasury yields stabilized after committee members reiterated data-dependent monetary policy path through the quarter.',
-          imageUrl: 'https://images.unsplash.com/photo-1590283603385-17ffb3a7f29f?w=600',
-          relatedSymbols: ['SPY', 'QQQ', 'TLT'],
-        },
-        {
-          id: 'news-3',
-          title: 'Tech Earnings Preview: Big Cloud Hyperscalers Set to Report Guidance',
-          source: 'CNBC Pro',
-          url: 'https://cnbc.com/markets',
-          publishedAt: new Date(Date.now() - 150 * 60000).toISOString(),
-          summary: 'Investors eye cloud infrastructure revenue and capex allocations for AI data centers heading into next reporting cycles.',
-          imageUrl: 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?w=600',
-          relatedSymbols: ['MSFT', 'AMZN', 'GOOGL', 'META'],
-        },
-        {
-          id: 'news-4',
-          title: 'S&P 500 Holds Above Key Technical Support Level Following Institutional Inflows',
-          source: 'MarketWatch',
-          url: 'https://marketwatch.com',
-          publishedAt: new Date(Date.now() - 320 * 60000).toISOString(),
-          summary: 'Market breadth improved across industrial, financial, and tech sectors during mid-day trading sessions.',
-          imageUrl: 'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=600',
-          relatedSymbols: ['SPY', 'DIA', 'IWM'],
-        },
-      ];
-    }
-
     const data = articles.slice(0, limit);
     const result = { message: 'News fetched successfully', data };
-    this.setCache(cacheKey, result, 600);
+    this.setCache(cacheKey, result, data.length ? 600 : 30);
     return result;
   }
 
@@ -626,42 +896,16 @@ export class MarketDataService {
         pe: raw.pe,
         dividendYield: raw.dividend_yield,
         isMarketOpen: raw.is_market_open,
-        timestamp: raw.timestamp,
+        // `timestamp` from Twelve Data is the session open; `last_quote_at` is the last trade.
+        timestamp: raw.last_quote_at ?? raw.timestamp,
       };
       if (Number.isFinite(quoteData.price) && quoteData.price > 0) {
         this.lastKnownQuotes.set(symbol, quoteData);
       }
     } else {
-      // Fallback quote: prefer last real live quote fetched by this server, then current snapshot seed
-      const lastKnown = this.lastKnownQuotes.get(symbol);
-      if (lastKnown) {
-        quoteData = lastKnown;
-      } else {
-        const seed = this.getFallbackQuoteSeed(symbol);
-        const prevClose = parseFloat((seed.price - seed.change).toFixed(2));
-        quoteData = {
-          symbol,
-          name: seed.name,
-          exchange: seed.exchange,
-          price: seed.price,
-          open: parseFloat((seed.price - seed.change * 0.4).toFixed(2)),
-          high: parseFloat((seed.price * 1.01).toFixed(2)),
-          low: parseFloat((seed.price * 0.99).toFixed(2)),
-          previousClose: prevClose,
-          change: seed.change,
-          percentChange: seed.pct,
-          volume: seed.volume,
-          avgVolume: seed.avgVolume,
-          fiftyTwoWeekHigh: seed.high52,
-          fiftyTwoWeekLow: seed.low52,
-          marketCap: undefined,
-          eps: undefined,
-          pe: undefined,
-          dividendYield: undefined,
-          isMarketOpen: false,
-          timestamp: Math.floor(Date.now() / 1000),
-        };
-      }
+      // No live quote: use the last real quote this server fetched, otherwise report no data
+      // (never fabricate a price for a ticker).
+      quoteData = this.lastKnownQuotes.get(symbol) ?? null;
     }
 
     const result = {
@@ -669,7 +913,7 @@ export class MarketDataService {
       data: quoteData,
     };
 
-    this.setCache(cacheKey, result, 120);
+    this.setCache(cacheKey, result, quoteData ? 120 : 15);
     return result;
   }
 
@@ -696,27 +940,14 @@ export class MarketDataService {
       exchange: raw.exchange,
       ipoDate: raw.ipo_date,
       logoUrl: raw.logo,
-    } : {
-      symbol,
-      name: `${symbol} Corporation`,
-      description: `${symbol} designs and manufactures advanced graphics processing units and accelerators for compute, gaming, and artificial intelligence infrastructure.`,
-      sector: 'Technology',
-      industry: 'Semiconductors',
-      website: `https://${symbol.toLowerCase()}.com`,
-      ceo: 'Jensen Huang',
-      employees: 29600,
-      country: 'United States',
-      exchange: 'NASDAQ',
-      ipoDate: '1999-01-22',
-      logoUrl: '',
-    };
+    } : null; // no profile available: never substitute another company's details
 
     const result = {
       message: 'Company profile fetched successfully',
       data: profileData,
     };
 
-    this.setCache(cacheKey, result, 86400);
+    this.setCache(cacheKey, result, profileData ? 86400 : 60);
     return result;
   }
 
@@ -734,7 +965,7 @@ export class MarketDataService {
     const fin = raw?.statistics?.financials ?? {};
     const si = raw?.statistics?.stock_statistics ?? {};
 
-    const seed = this.getFallbackQuoteSeed(symbol);
+    const ps = raw?.statistics?.stock_price_summary ?? {};
     const statsData = raw?.statistics ? {
       symbol,
       marketCap: vs.market_capitalization,
@@ -743,40 +974,27 @@ export class MarketDataService {
       forwardPE: vs.forward_pe,
       priceToBook: vs.price_to_book_mrq,
       priceToSales: vs.price_to_sales_ttm,
+      epsDilutedTTM: fin?.income_statement?.diluted_eps_ttm,
       epsBasicTTM: fin?.income_statement?.eps_basic_ttm,
-      dividendYield: fin?.dividends?.forward_dividend_yield,
+      // Twelve Data keeps dividend data in `dividends_and_splits` (yield is a fraction, e.g. 0.0031)
+      dividendYield: raw?.statistics?.dividends_and_splits?.forward_annual_dividend_yield,
+      exDividendDate: raw?.statistics?.dividends_and_splits?.ex_dividend_date ?? null,
+      dividendDate: raw?.statistics?.dividends_and_splits?.dividend_date ?? null,
       sharesOutstanding: si?.shares_outstanding,
       floatShares: si?.float_shares,
-      beta: si?.beta,
-      avgVolume10d: si?.average_volume_10d,
-      avgVolume3m: si?.average_volume_3m,
-      fiftyTwoWeekHigh: si?.['52_week_high'],
-      fiftyTwoWeekLow: si?.['52_week_low'],
-    } : {
-      symbol,
-      marketCap: symbol === 'NVDA' ? 3633882271470 : undefined,
-      enterpriseValue: symbol === 'NVDA' ? 3568129015808 : undefined,
-      trailingPE: symbol === 'NVDA' ? 16.04 : undefined,
-      forwardPE: symbol === 'NVDA' ? 9.06 : undefined,
-      priceToBook: symbol === 'NVDA' ? 13.60 : undefined,
-      priceToSales: symbol === 'NVDA' ? 10.04 : undefined,
-      epsBasicTTM: symbol === 'NVDA' ? 9.38 : undefined,
-      dividendYield: symbol === 'NVDA' ? '0.66%' : undefined,
-      sharesOutstanding: symbol === 'NVDA' ? 24147000000 : undefined,
-      floatShares: symbol === 'NVDA' ? 23138626220 : undefined,
-      beta: symbol === 'NVDA' ? 2.25 : undefined,
-      avgVolume10d: seed.avgVolume,
-      avgVolume3m: seed.avgVolume,
-      fiftyTwoWeekHigh: seed.high52,
-      fiftyTwoWeekLow: seed.low52,
-    };
+      beta: ps?.beta ?? si?.beta,
+      avgVolume10d: si?.avg_10_volume ?? si?.average_volume_10d,
+      avgVolume3m: si?.avg_90_volume ?? si?.average_volume_3m,
+      fiftyTwoWeekHigh: ps?.fifty_two_week_high ?? si?.['52_week_high'],
+      fiftyTwoWeekLow: ps?.fifty_two_week_low ?? si?.['52_week_low'],
+    } : null; // no statistics available: never substitute another company's numbers
 
     const result = {
       message: 'Statistics fetched successfully',
       data: statsData,
     };
 
-    this.setCache(cacheKey, result, 3600);
+    this.setCache(cacheKey, result, statsData ? 3600 : 60);
     return result;
   }
 
