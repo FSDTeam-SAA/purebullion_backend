@@ -382,12 +382,18 @@ export class SubscriptionAdminService {
 
     await sub.save();
 
-    // Sync user hasActiveSubscription state
+    // Sync user hasActiveSubscription and subscriptionTier state
     const isActive = dto.status === SubscriptionStatus.ACTIVE;
+    const plan = isActive
+      ? await this.planModel.findById(sub.plan).select('name').lean()
+      : null;
     await this.userModel.findByIdAndUpdate(sub.user, {
       $set: {
         hasActiveSubscription: isActive,
-        ...(isActive ? { subscriptionExpireDate: sub.renewalDate } : {}),
+        subscriptionTier: isActive && plan?.name ? plan.name : 'Essential',
+        ...(isActive
+          ? { subscriptionExpireDate: sub.renewalDate, currentPlan: sub.plan }
+          : {}),
       },
     });
 
@@ -418,7 +424,11 @@ export class SubscriptionAdminService {
 
     if (!remainingActive) {
       await this.userModel.findByIdAndUpdate(sub.user, {
-        $set: { hasActiveSubscription: false, currentPlan: null },
+        $set: {
+          hasActiveSubscription: false,
+          currentPlan: null,
+          subscriptionTier: 'Essential',
+        },
       });
     }
 

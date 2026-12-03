@@ -110,6 +110,7 @@ export class UserSubscriptionService {
         hasActiveSubscription: true,
         subscriptionExpireDate: renewalDate,
         currentPlan: plan._id,
+        subscriptionTier: plan.name,
       },
     });
 
@@ -165,6 +166,7 @@ export class UserSubscriptionService {
       await this.userModel.findByIdAndUpdate(userId, {
         $set: {
           hasActiveSubscription: false,
+          subscriptionTier: 'Essential',
         },
       });
 
@@ -222,6 +224,7 @@ export class UserSubscriptionService {
     await this.userModel.findByIdAndUpdate(userId, {
       $set: {
         hasActiveSubscription: false,
+        subscriptionTier: 'Essential',
       },
     });
 
@@ -604,4 +607,3 @@ export class UserSubscriptionService {
 </html>`;
   }
 }
-
