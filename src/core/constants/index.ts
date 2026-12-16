@@ -8,3 +8,4 @@ export const DEFAULT_PAGE       = 1;
 export const DEFAULT_LIMIT      = 10;
 export const BCRYPT_ROUNDS      = 10;
 export const OTP_LENGTH         = 6;
+export const OTP_MAX_ATTEMPTS   = 5;

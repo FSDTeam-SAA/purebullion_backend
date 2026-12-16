@@ -462,5 +462,30 @@ describe('AiModule (HTTP & Services)', () => {
       } as any);
       expect(res.userTier).toBe('pro');
     });
+
+    it.each([
+      ['uses the mapped tier of a plan name with a space', 'pro'],
+      ['sends an unmapped plan name with a space as mapped Essential', 'basic'],
+    ])('%s', async (_title, expected) => {
+      const chatService = new AiChatService(
+        {} as PbAiClient,
+        planModel as any,
+        {
+          baseUrl: 'http://localhost:8000',
+          serviceToken: 'tok',
+          timeoutMs: 5000,
+          tierMap: {
+            essential: 'basic',
+            ...(expected === 'pro' ? { 'founding members': 'pro' } : {}),
+          },
+        },
+      );
+      const res = await chatService.resolveCaller({
+        _id: USER_ID,
+        role: RoleType.USER,
+        subscriptionTier: 'Founding Members',
+      } as any);
+      expect(res.userTier).toBe(expected);
+    });
   });
 });

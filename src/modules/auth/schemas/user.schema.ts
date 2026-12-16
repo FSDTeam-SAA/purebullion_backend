@@ -52,10 +52,12 @@ export class User {
   @Prop({ type: [String], default: [] }) multiProfileImage: string[];
   @Prop({ default: '' }) pdfFile?: string;
 
-  @Prop({ default: null }) otp?: string;
-  @Prop({ default: null }) otpExpires?: Date;
-  @Prop({ default: false }) otpVerified: boolean;
-  @Prop({ default: null }) resetExpires?: Date;
+  // Password-reset state: never returned by normal queries, see AuthService.
+  @Prop({ default: null, select: false }) otp?: string;
+  @Prop({ default: null, select: false }) otpExpires?: Date;
+  @Prop({ default: 0, select: false }) otpAttempts: number;
+  @Prop({ default: false, select: false }) otpVerified: boolean;
+  @Prop({ default: null, select: false }) resetExpires?: Date;
   @Prop({ default: false }) isVerified: boolean;
 
   @Prop({ default: null }) refreshToken?: string;
