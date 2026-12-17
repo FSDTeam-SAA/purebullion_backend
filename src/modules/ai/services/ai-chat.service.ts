@@ -69,10 +69,18 @@ export class AiChatService {
       }
     }
 
-    const mapped = this.config.tierMap?.[rawTier.toLowerCase()];
-    const candidate = mapped || rawTier;
-    const userTier = TIER_REGEX.test(candidate) ? candidate : 'Essential';
-    return { userId, userTier };
+    return { userId, userTier: this.toAiTier(rawTier) };
+  }
+
+  /**
+   * The AI service accepts no spaces in a tier name, so an unmapped plan such as
+   * "Founding Members" is sent as Essential, through the same tier map.
+   */
+  private toAiTier(tier: string): string {
+    const mapped = this.config.tierMap?.[tier.toLowerCase()];
+    if (mapped) return mapped;
+    if (TIER_REGEX.test(tier)) return tier;
+    return this.config.tierMap?.essential || 'Essential';
   }
 
   async streamChat(

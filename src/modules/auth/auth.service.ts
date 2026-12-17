@@ -1,4 +1,4 @@
-import { Injectable, HttpException, HttpStatus } from '@nestjs/common';
+import { Injectable, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as jwt from 'jsonwebtoken';
@@ -15,10 +15,15 @@ import {
 } from './dto/auth.dto';
 import { EmailService } from '../../infrastructure/email/email.service';
 import { generateOtp } from '../../common/utils/otp.util';
+import { OTP_MAX_ATTEMPTS } from '../../core/constants';
+
+const RESET_FIELDS =
+  '+otp +otpExpires +otpAttempts +otpVerified +resetExpires';
 
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly accessSecret:    string;
   private readonly accessExpires:   string;
   private readonly refreshSecret:   string;
@@ -137,32 +142,70 @@ export class AuthService {
   }
 
   async forgetPassword(dto: ForgetPasswordDto) {
-    const user = await this.userModel.findOne({ email: dto.email });
+    const user = await this.userModel
+      .findOne({ email: dto.email })
+      .select(RESET_FIELDS);
     if (!user) {
-      throw new HttpException('Invalid email', HttpStatus.NOT_FOUND);
+      throw new HttpException(
+        'No account found with this email',
+        HttpStatus.NOT_FOUND,
+      );
     }
 
     const otp = generateOtp();
     user.otp         = otp;
     user.otpExpires  = new Date(Date.now() + this.otpExpires);
+    user.otpAttempts = 0;
     user.otpVerified = false;
     user.resetExpires = null;
     await user.save({ validateBeforeSave: false });
 
-    await this.emailService.sendOtpEmail(dto.email, otp);
+    try {
+      await this.emailService.sendOtpEmail(
+        user.email,
+        otp,
+        Math.round(this.otpExpires / 60000),
+      );
+    } catch (err) {
+      this.logger.error(
+        `Password reset email was not sent: ${(err as Error).message}`,
+      );
+      throw new HttpException(
+        'We could not send the verification email right now. Please try again later.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
 
     return { message: 'Verification code sent to your email', data: null };
   }
 
   async verifyCode(dto: VerifyCodeDto) {
-    const user = await this.userModel.findOne({ email: dto.email });
+    // Count the attempt in the same operation that reads the code, so parallel
+    // guesses cannot get past the limit.
+    const user = await this.userModel
+      .findOneAndUpdate(
+        { email: dto.email, otp: { $ne: null } },
+        { $inc: { otpAttempts: 1 } },
+        { new: true },
+      )
+      .select(RESET_FIELDS);
 
     if (!user || !user.otp || !user.otpExpires) {
-      throw new HttpException('OTP not found', HttpStatus.NOT_FOUND);
+      throw new HttpException(
+        'This code is no longer valid. Please request a new one.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+
+    if (user.otpAttempts > OTP_MAX_ATTEMPTS) {
+      throw new HttpException(
+        'Too many wrong attempts. Please request a new code.',
+        HttpStatus.FORBIDDEN,
+      );
     }
 
     if (user.otp !== dto.otp || Date.now() > user.otpExpires.getTime()) {
-      throw new HttpException('Invalid or expired OTP', HttpStatus.FORBIDDEN);
+      throw new HttpException('Invalid or expired code', HttpStatus.FORBIDDEN);
     }
 
     user.otp          = null;
@@ -175,8 +218,15 @@ export class AuthService {
   }
 
   async resetPassword(dto: ResetPasswordDto) {
-    const user = await this.userModel.findOne({ email: dto.email });
-    if (!user) throw new HttpException('Invalid email', HttpStatus.NOT_FOUND);
+    const user = await this.userModel
+      .findOne({ email: dto.email })
+      .select(RESET_FIELDS);
+    if (!user) {
+      throw new HttpException(
+        'No account found with this email',
+        HttpStatus.NOT_FOUND,
+      );
+    }
 
     if (!user.otpVerified || !user.resetExpires) {
       throw new HttpException('OTP verification required', HttpStatus.FORBIDDEN);
@@ -189,6 +239,7 @@ export class AuthService {
     user.password     = dto.newPassword;
     user.otpVerified  = false;
     user.resetExpires = null;
+    user.refreshToken = null; // other devices must log in again
     await user.save();
 
     return { message: 'Password reset successfully', data: null };

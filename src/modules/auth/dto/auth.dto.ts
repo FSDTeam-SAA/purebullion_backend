@@ -6,6 +6,13 @@ import {
   IsNumberString,
   Length,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
+
+/** Emails are stored trimmed and lowercase, so match them the same way. */
+const NormalizeEmail = () =>
+  Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  );
 
 /**
  * Auth DTOs
@@ -20,6 +27,7 @@ export class RegisterDto {
   @IsNotEmpty()
   name: string;
 
+  @NormalizeEmail()
   @IsEmail()
   @IsNotEmpty()
   email: string;
@@ -30,6 +38,7 @@ export class RegisterDto {
 }
 
 export class LoginDto {
+  @NormalizeEmail()
   @IsEmail()
   @IsNotEmpty()
   email: string;
@@ -46,12 +55,14 @@ export class RefreshTokenDto {
 }
 
 export class ForgetPasswordDto {
+  @NormalizeEmail()
   @IsEmail()
   @IsNotEmpty()
   email: string;
 }
 
 export class VerifyCodeDto {
+  @NormalizeEmail()
   @IsEmail()
   @IsNotEmpty()
   email: string;
@@ -62,6 +73,7 @@ export class VerifyCodeDto {
 }
 
 export class ResetPasswordDto {
+  @NormalizeEmail()
   @IsEmail()
   @IsNotEmpty()
   email: string;

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigService } from '@nestjs/config';
 import { AppLogger } from '../../common/logger/app-logger.service';
+import { fixWindowsLoopbackDns } from '../../common/utils/dns.util';
 import mongoose from 'mongoose';
 
 @Module({
@@ -9,6 +10,7 @@ import mongoose from 'mongoose';
     MongooseModule.forRootAsync({
       useFactory: (configService: ConfigService, logger: AppLogger) => {
         mongoose.set('strictQuery', true);
+        fixWindowsLoopbackDns();
         logger.setContext('Database');
 
         const uri = configService.get<string>('database.uri');

@@ -17,6 +17,7 @@ import {
   ResolveSupportDto,
 } from './dto/support.dto';
 import { EmailService } from '../../infrastructure/email/email.service';
+import { contactNotificationEmail } from './templates/contact-notification.template';
 import {
   createMeta,
   createPaginationInfo,
@@ -59,13 +60,12 @@ export class SupportService {
       try {
         await this.emailService.sendEmail({
           to: adminEmail,
-          subject: `New Support Inquiry from ${record.name}`,
-          html: this.adminNotificationTemplate({
+          ...contactNotificationEmail({
             name: record.name,
             email: record.email,
             phoneNumber: record.phoneNumber,
             message: record.message,
-            date: this.formatDateISO((record as any).createdAt || new Date()),
+            receivedAt: (record as any).createdAt || new Date(),
           }),
         });
       } catch (err) {
@@ -262,65 +262,6 @@ export class SupportService {
   }
 
   // ─── HTML Email Templates ───────────────────────────────────
-
-  private adminNotificationTemplate(data: {
-    name: string;
-    email: string;
-    phoneNumber: string;
-    message: string;
-    date: string;
-  }): string {
-    return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8" />
-  <style>
-    body { font-family: Arial, sans-serif; background: #0c0f17; color: #f0f0f0; margin: 0; padding: 24px; }
-    .container { max-width: 600px; margin: 0 auto; background: #131722; border: 1px solid #232938; border-radius: 10px; overflow: hidden; }
-    .header { background: #181d2a; padding: 20px 28px; border-bottom: 1px solid #232938; }
-    .header h2 { color: #e5b958; margin: 0; font-size: 20px; }
-    .body { padding: 28px; color: #d0d5e0; line-height: 1.6; }
-    .field { margin-bottom: 14px; }
-    .label { font-size: 12px; color: #8c95a8; text-transform: uppercase; letter-spacing: 0.5px; }
-    .value { font-size: 15px; color: #ffffff; font-weight: 500; margin-top: 2px; }
-    .message-box { background: #181d2a; border-left: 3px solid #e5b958; padding: 16px; border-radius: 4px; margin-top: 8px; color: #ffffff; white-space: pre-wrap; }
-    .footer { padding: 16px 28px; text-align: center; font-size: 12px; color: #697285; border-top: 1px solid #232938; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <h2>PURE BULLION — New Support Message</h2>
-    </div>
-    <div class="body">
-      <div class="field">
-        <div class="label">Full Name</div>
-        <div class="value">${data.name}</div>
-      </div>
-      <div class="field">
-        <div class="label">Email Address</div>
-        <div class="value">${data.email}</div>
-      </div>
-      <div class="field">
-        <div class="label">Phone Number</div>
-        <div class="value">${data.phoneNumber || 'Not provided'}</div>
-      </div>
-      <div class="field">
-        <div class="label">Date Received</div>
-        <div class="value">${data.date}</div>
-      </div>
-      <div class="field">
-        <div class="label">Message</div>
-        <div class="message-box">${data.message}</div>
-      </div>
-    </div>
-    <div class="footer">
-      Log in to the PureBullion Admin Dashboard &gt; Support to reply and mark as resolved.
-    </div>
-  </div>
-</body>
-</html>`;
-  }
 
   private userResolutionTemplate(data: {
     name: string;
