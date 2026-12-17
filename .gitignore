@@ -50,8 +50,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 branch_structure.json
 
 # env files (secrets) - never commit real values
-.env
-.env.*
 !.env.example
 
 # keys & certificates
@@ -59,3 +57,4 @@ branch_structure.json
 *.key
 *.p12
 *.pfx
+config.bat
